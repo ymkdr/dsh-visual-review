@@ -1,0 +1,10 @@
+- insert:
+    - id: visual-review
+      name: '@local/dsh-visual-review'
+      config:
+        provider: ''
+        model: ''
+        maxOutputTokens: 900
+        maxImages: 3
+        maxFindings: 3
+        reasoningEffort: ''
