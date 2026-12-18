@@ -655,3 +655,14 @@ test('lead can adjust the token limit of its running delegation only', async () 
     rmSync(project.base, { recursive: true, force: true })
   }
 })
+
+test('pressing Enter on an incomplete /ui subcommand shows options without starting work', async () => {
+  const { agent, commands, state } = harness({ provider: 'mock-vision', model: 'eye', mode: 'ask' })
+  const run = rawInput => byName(commands, 'ui').handler({ agent, rawInput, signal: new AbortController().signal })
+  const result = await run('t')
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /\/ui tokens/)
+  assert.equal(state.followups.length, 0)
+  assert.equal(state.stream, 0)
+  assert.equal(state.edits.length, 0)
+})

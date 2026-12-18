@@ -78,6 +78,10 @@ window.__ModuleLoader__.load({
         && dismissedRev !== input.draftRev;
 
       React.useEffect(() => { setActive(0); }, [input && input.draftRev]);
+      function accept(value) {
+        actions.setDraft(value);
+        if (!value.endsWith(' ')) window.setTimeout(() => actions.submit(), 0);
+      }
       React.useEffect(() => {
         if (!visible) return undefined;
         const onKey = (event) => {
@@ -87,10 +91,10 @@ window.__ModuleLoader__.load({
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault(); event.stopPropagation();
             setActive(current => (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length);
-          } else if (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey)) {
+          } else if (event.key === 'Tab' && !event.shiftKey) {
             event.preventDefault(); event.stopPropagation();
             const option = items[Math.min(active, items.length - 1)];
-            if (option) actions.setDraft(option.value);
+            if (option) accept(option.value);
           } else if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation();
             setDismissedRev(input.draftRev);
@@ -105,15 +109,17 @@ window.__ModuleLoader__.load({
       return h('div', {
         role: 'listbox', 'aria-label': 'UI 子命令建议',
         style: {
-          boxSizing: 'border-box', width: '100%', maxWidth: 720, margin: '0 auto 6px',
-          padding: 4, borderRadius: 10, border: '1px solid var(--dsw-alias-border, rgba(127,127,127,.28))',
+          position: 'absolute', bottom: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 100,
+          boxSizing: 'border-box', width: '100%', maxWidth: 720, margin: '0 auto',
+          maxHeight: 320, overflowY: 'auto', padding: 4, borderRadius: 10,
+          border: '1px solid var(--dsw-alias-border, rgba(127,127,127,.28))',
           background: 'var(--dsw-alias-bg-elevated, Canvas)', color: 'inherit',
-          boxShadow: '0 8px 24px rgba(0,0,0,.18)', overflow: 'hidden',
+          boxShadow: '0 8px 24px rgba(0,0,0,.18)',
         },
       }, items.map((option, index) => h('button', {
         key: option.value, type: 'button', role: 'option', 'aria-selected': index === current,
         onMouseDown: event => event.preventDefault(), onMouseEnter: () => setActive(index),
-        onClick: () => actions.setDraft(option.value),
+        onClick: () => accept(option.value),
         style: {
           display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 14,
           boxSizing: 'border-box', width: '100%', padding: '6px 9px', border: 0, borderRadius: 6,
@@ -121,7 +127,9 @@ window.__ModuleLoader__.load({
           color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer',
         },
       }, h('span', { style: { fontFamily: 'var(--dsw-font-mono, ui-monospace, monospace)', whiteSpace: 'nowrap' } }, option.value.trim()),
-         h('span', { style: { opacity: .68, fontSize: '0.9em', textAlign: 'right' } }, option.description))));
+         h('span', { style: { opacity: .68, fontSize: '0.9em', textAlign: 'right' } }, option.description))),
+        h('div', { 'aria-hidden': true, style: { padding: '5px 9px 3px', opacity: .55, fontSize: '0.85em' } },
+          '↑↓ 选择 · Tab 或点击补全并执行 · 回车发送当前文字'));
     }
 
     return {

@@ -642,6 +642,11 @@ export function apply(ctx, rawConfig) {
             const info=await resolveConfiguredModel(ctx.get('llm'),{...ui,provider,model,reasoningEffort:''},signal)
             return {kind:'success',text:provider+'/'+model+'：'+(supportsImageInput(info)?'DSH 已声明 Image；中转站实际识图仍需实测。':'DSH 未声明 Image，尚未请求中转站。Responses 不会自动开启图片；在设置 → 模型编辑该模型，输入类型选 Text 和 Image。')}
           }
+          if (!brief.includes(' ') && brief.length > 0) {
+            const names = ['settings','help','status','tokens','flow','review','vision','ask','auto','manual','light','standard','deep','yes','no']
+            const options = names.filter(name => name.startsWith(brief.toLowerCase()) && name !== brief.toLowerCase()).map(name => '/ui ' + name)
+            if (options.length > 0) return { kind: 'success', text: `子命令还没有输完整。可用：${options.join('、')}。按 Tab 或点击建议可直接补全并执行；只想发送当前文字时按回车即可。` }
+          }
           if(ui.flow==='lead'||(ui.flow==='smart' && ui.model && route(agent.model?.current?.())===route(ui))){
             const p=await plan(ctx.get('llm'),ui,reviewerConfig,agent,signal)
             agent.followup(pluginNotice('主代理直接实现 UI：'+brief+'。'+instructions(p)))
