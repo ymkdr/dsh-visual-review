@@ -1,13 +1,14 @@
 {
   "name": "@local/dsh-visual-review",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "UI work delegation and optional visual critique: a separate vision model owns UI implementation in an isolated worktree while DeepSeek leads, reviews, and merges.",
   "type": "module",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
   },
   "files": [
     "index.js",
@@ -15,7 +16,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "client.js"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.4"
@@ -23,6 +25,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

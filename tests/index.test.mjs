@@ -599,3 +599,13 @@ test('settings shows the current route without sending any work or changing pref
   assert.equal(state.edits.at(-1).next.reviewModel,'eye')
   assert.equal(state.stream,0)
 })
+test('bare flow, review and vision show usage without launching a delegation', async () => {
+  const { agent, commands, state } = harness({ provider: 'mock-vision', model: 'eye', mode: 'ask' })
+  const run = rawInput => byName(commands, 'ui').handler({ agent, rawInput, signal: new AbortController().signal })
+  assert.match((await run('flow')).text, /flow smart/)
+  assert.match((await run('review')).text, /review inherit/)
+  assert.match((await run('vision')).text, /vision 提供商 模型/)
+  assert.equal(state.followups.length, 0)
+  assert.equal(state.edits.length, 0)
+  assert.equal(state.stream, 0)
+})

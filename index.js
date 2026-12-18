@@ -528,12 +528,12 @@ export function apply(ctx, rawConfig) {
     commandCtx.commands.register({
       name: 'ui',
       description: '让 UI 专员接手当前项目前端界面：DeepSeek 定工作包与边界，审美模型在隔离分支实现并自检，过程自动回传',
-      input: { hint: '[UI 要求] 或 settings 查看分工和配置方式' },
+      input: { hint: '[UI 要求]，或输入 s 等子命令查看选项' },
       handler: async ({ agent, rawInput, signal }) => {
         const config = ui
         const brief = rawInput.trim()
         try {
-          if (brief === 'settings') {
+          if (brief === 'settings' || brief === 'help') {
             const reviewer = ui.reviewModel ? ui.reviewProvider + '/' + ui.reviewModel : route(ui)
             return { kind: 'success', text: [
               `主模型：${route(agent.model?.current?.())} ｜ UI 实现：${route(ui)} ｜ 截图评审：${reviewer}`,
@@ -567,12 +567,15 @@ export function apply(ctx, rawConfig) {
             return {kind:'success',text:`已设置 ${key}=${brief}（当前配置的所有会话）。`}
           }
           if(brief==='status') return {kind:'success',text:`分工 ${ui.flow}；主模型 ${route(agent.model?.current?.())}；UI ${route(ui)}；评审 ${route(ui.reviewModel?{provider:ui.reviewProvider,model:ui.reviewModel}:ui)}；${ui.mode} · ${policy.cost}`}
+          if (brief === 'flow') return { kind: 'success', text: '选择分工：/ui flow smart ｜ /ui flow lead ｜ /ui flow self ｜ /ui flow split' }
           if(brief.startsWith('flow ')){
             const flow=brief.slice(5).trim()
             if(!flows.includes(flow))throw Error('有效策略：smart / lead / self / split')
             await ctx.get('configEditor').edit(ctx.fiber.entry,c=>({...c,flow}))
             return {kind:'success',text:'已设置 UI 分工：'+flow}
           }
+          if (brief === 'review') return { kind: 'success', text: '输入：/ui review inherit 或 /ui review 提供商 模型' }
+          if (brief === 'vision') return { kind: 'success', text: '输入：/ui vision 提供商 模型' }
           if(brief.startsWith('vision ')){
             const [,provider,model]=brief.split(/\s+/)
             const info=await resolveConfiguredModel(ctx.get('llm'),{...ui,provider,model,reasoningEffort:''},signal)
