@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-visual-review",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "On-demand visual critique from a separate configured vision model, with one bounded call and advisory-only findings.",
+  "description": "Manual /visual-review entry plus the on-demand visual_review tool: bounded critique from a configured vision model for DeepSeek to apply.",
   "type": "module",
   "exports": {
     ".": "./index.js",

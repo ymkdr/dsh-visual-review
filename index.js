@@ -1,8 +1,12 @@
 /** DSH Host plugin: one on-demand, bounded visual reviewer tool. */
+import { randomUUID } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, resolve as resolvePath } from 'node:path'
 import {
+  DEFAULT_REVIEW_BRIEF,
   MAX_BRIEF_CHARS,
+  buildManualCaptureRequest,
+  buildManualReviewHandoff,
   discoverReviewerCandidates,
   callReviewer,
   configError,
@@ -19,6 +23,12 @@ const MAX_REMEMBERED_MANIFESTS = 32
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** A user-role context message produced by this plugin. A non-user source keeps
+ * it out of human input history while still delivering it to the model. */
+function pluginNotice(text) {
+  return { id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: 'visual-review' } }
 }
 
 /** Materialize local screenshots through DSH's attachment service. */
@@ -90,7 +100,7 @@ export function apply(ctx, rawConfig) {
   // @deepseek-ai/* imports, so the only imports here are Node built-ins.
   ctx.tools.register({
     name: 'visual_review',
-    description: 'Request an independent aesthetic critique of rendered UI from the configured vision reviewer, then YOU decide what to apply. Use only for frontend look-and-feel, only with saved screenshot paths, and not repeatedly without a new render. Returns at most a few ranked, minimal findings; it never edits code.',
+    description: 'Request an independent aesthetic critique of rendered UI from the configured vision reviewer, then YOU decide what to apply. After meaningful frontend UI work, you may proactively call this before finalizing when visual polish or hierarchy matters; the user can also trigger a review manually. Use only for frontend look-and-feel, only with saved screenshot paths, and not repeatedly without a new render. Returns at most a few ranked, minimal findings; it never edits code.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -143,6 +153,71 @@ export function apply(ctx, rawConfig) {
 
   // A human control plane with zero model tokens: inspect or persist the reviewer route.
   ctx.inject(['commands'], (commandCtx) => {
+    // One manual entry for the whole loop. With screenshots it reviews now and hands
+    // the result to DeepSeek; without screenshots it asks DeepSeek to capture and call the tool.
+    commandCtx.commands.register({
+      name: 'visual-review',
+      description: '手动视觉评审：附截图直接评审并交给 DeepSeek，不附截图则由 DeepSeek 自行截图并调用 visual_review',
+      input: { hint: '[评审重点或约束]（可选；截图可随命令附加）', attachments: true },
+      handler: async ({ agent, rawInput, attachments, signal }) => {
+        const brief = rawInput.trim()
+        if (brief.length > MAX_BRIEF_CHARS) return { kind: 'error', text: `评审简报过长（${brief.length} 字符）；请压缩到 ${MAX_BRIEF_CHARS} 字符以内。` }
+        const llm = ctx.get('llm')
+        if (llm === undefined) return { kind: 'error', text: '当前环境没有可用的 DSH 模型服务（ctx.llm）。' }
+        if (!config.provider || !config.model) {
+          const hint = await describeAvailable(llm)
+          return { kind: 'error', text: `${configError().message}\n${hint}` }
+        }
+        const blocks = Array.isArray(attachments) ? attachments : []
+        if (blocks.some((block) => block?.type !== 'image')) return { kind: 'error', text: '/visual-review 只接受图片附件；请移除其他文件后重试。' }
+        if (blocks.length > config.maxImages) return { kind: 'error', text: `本次附图有 ${blocks.length} 张，超过 maxImages=${config.maxImages}；请精选最有代表性的 ${config.maxImages} 张。` }
+        if (typeof agent?.followup !== 'function') return { kind: 'error', text: '当前环境无法把评审请求交回 DeepSeek（缺少 agent.followup）。' }
+        let prepared
+        try {
+          prepared = await prepareReviewer(llm, config, signal)
+        } catch (error) {
+          return { kind: 'error', text: messageOf(error) }
+        }
+        if (blocks.length === 0) {
+          try {
+            agent.followup(pluginNotice(buildManualCaptureRequest(brief, config.maxImages)))
+          } catch (error) {
+            return { kind: 'error', text: `无法启动 DeepSeek 完成视觉评审：${messageOf(error)}` }
+          }
+          return { kind: 'success', text: '已启动视觉评审：DeepSeek 会先准备真实页面截图、调用 visual_review，并在拿到结果后自行取舍。' }
+        }
+        let images
+        try {
+          images = blocks.map((block, index) => {
+            if (block.offloaded === true) throw new Error('截图附件已被卸载，请重新附加原始截图。')
+            const ref = block.attachment
+            if (!ref || typeof ref.attachmentId !== 'string' || typeof ref.width !== 'number' || typeof ref.height !== 'number') throw new Error('截图附件无效，请重新附加。')
+            return { ref, label: ref.name || `截图 ${index + 1}` }
+          })
+        } catch (error) {
+          return { kind: 'error', text: messageOf(error) }
+        }
+        let result
+        try {
+          result = await callReviewer({ llm, config, brief: brief || DEFAULT_REVIEW_BRIEF, images, signal, prepared })
+        } catch (error) {
+          return { kind: 'error', text: `视觉评审失败：${messageOf(error)}` }
+        }
+        try {
+          agent.followup(pluginNotice(buildManualReviewHandoff(result.value, brief)))
+        } catch (error) {
+          return { kind: 'error', text: `视觉评审已完成，但交给 DeepSeek 失败：${messageOf(error)}。评审结果：\n${result.value}` }
+        }
+        let payload
+        try { payload = JSON.parse(result.value) } catch { payload = undefined }
+        const summary = typeof payload?.review?.summary === 'string' ? payload.review.summary : '已完成，但返回结构无法解析。'
+        const count = Array.isArray(payload?.review?.findings) ? payload.review.findings.length : 0
+        const usage = payload?.usage?.totalTokens
+        const warning = payload?.truncated === true ? '\n注意：输出达到上限，结论可能不完整；可提高 maxOutputTokens 或换用更适合的模型。' : ''
+        return { kind: 'success', text: `独立视觉评审完成：${summary}（${count} 条发现${typeof usage === 'number' ? `，${usage} tokens` : ''}）。结果已交给 DeepSeek，由其决定是否采纳。${warning}` }
+      },
+    })
+    // Machine-only setup entry: inspect or persist the reviewer route without calling a model.
     commandCtx.commands.register({
       name: 'visual-review-model',
       description: '查看或设置视觉评审模型：/visual-review-model <provider> <model> [effort]',

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Visual review",
-    "description": "Adds the on-demand visual_review tool: it sends a short brief and 1–3 screenshots to the image-capable model you configure, then returns a few ranked, minimal visual suggestions for DeepSeek to accept or reject. It uses DSH model providers and credentials, with one stateless reviewer call per invocation. Set the route with /visual-review-model; there are no automatic calls or prompt sections. Screenshots and the brief are sent to that provider. Runtime status and error messages are Simplified Chinese. Turn this plugin off to remove the tool and command."
+    "description": "Adds `/visual-review` as a manual entry: attach up to maxImages screenshots (default 1–3, cap 3) for an immediate critique that is handed to DeepSeek, or omit screenshots and DeepSeek will prepare them and call the visual_review tool itself. DeepSeek can also proactively call visual_review after meaningful frontend UI work. It uses your configured image-capable DSH model and credentials, with one stateless reviewer call per review and only minimal ranked suggestions; DeepSeek remains the decision-maker. Set the route with /visual-review-model. There are no automatic or timed calls and no prompt-section injection. Screenshots and the brief are sent to that provider. Runtime status and error messages are Simplified Chinese. Turn the plugin off to remove its tool and commands."
   }
 }

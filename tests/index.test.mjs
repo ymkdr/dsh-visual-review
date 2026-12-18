@@ -23,7 +23,7 @@ function fakeLlm(state) {
           state.stream += 1
           state.options = options
           return (async function* () {
-            yield { type: 'text-delta', index: 0, text: VALID }
+            yield { type: 'text-delta', index: 0, text: state.replyText ?? VALID }
             yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
             yield { type: 'finish', reason: { kind: 'stop' } }
           })()
@@ -34,7 +34,7 @@ function fakeLlm(state) {
 }
 
 function harness(config = {}) {
-  const state = { prepare: 0, stream: 0, options: null, savedImages: null, edits: [] }
+  const state = { prepare: 0, stream: 0, options: null, savedImages: null, edits: [], followups: [], replyText: null }
   const registeredTools = []
   const registeredCommands = []
   const disposers = []
@@ -64,11 +64,12 @@ function harness(config = {}) {
       return undefined
     },
   }
+  const agent = { followup(message) { state.followups.push(message) } }
   apply(ctx, config)
-  return { state, tools: registeredTools, commands: registeredCommands, disposers }
+  return { state, tools: registeredTools, commands: registeredCommands, disposers, agent }
 }
 
-test('registers a plain tool definition and a zero-token config command', () => {
+test('registers the plain tool, the manual /visual-review command, and the model setup command', () => {
   const { tools, commands, disposers } = harness({})
   assert.equal(tools.length, 1)
   assert.equal(tools[0].name, 'visual_review')
@@ -79,8 +80,11 @@ test('registers a plain tool definition and a zero-token config command', () => 
   assert.equal(typeof tools[0].execute, 'function')
   assert.equal(typeof tools[0].output.render, 'function')
   assert.equal(tools[0].guidance, undefined)
-  assert.equal(commands.length, 1)
-  assert.equal(commands[0].name, 'visual-review-model')
+  assert.equal(commands.length, 2)
+  assert.deepEqual(commands.map((command) => command.name).sort(), ['visual-review', 'visual-review-model'])
+  const manual = commands.find((command) => command.name === 'visual-review')
+  assert.equal(manual.input.attachments, true)
+  assert.match(manual.description, /DeepSeek/)
   assert.equal(disposers.length, 1)
 })
 
@@ -138,7 +142,7 @@ test('non-image bytes are rejected after route preflight but before any model st
 
 test('command views candidates, preflights, and persists route plus optional effort without a model call', async () => {
   const { state, commands } = harness({})
-  const command = commands[0]
+  const command = commands.find((item) => item.name === 'visual-review-model')
   const signal = new AbortController().signal
   const info = await command.handler({ rawInput: '   ', signal })
   assert.equal(info.kind, 'success')
@@ -164,4 +168,75 @@ test('command views candidates, preflights, and persists route plus optional eff
   assert.match(rejected.text, /未保存/)
   assert.equal(state.edits.length, 2)
   assert.equal(state.stream, 0)
+})
+
+test('manual command without screenshots asks DeepSeek to capture and call visual_review', async () => {
+  const { state, commands, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+  const manual = commands.find((item) => item.name === 'visual-review')
+  const result = await manual.handler({ agent, rawInput: '首页太素，希望克制但有层次。', attachments: [], signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /已启动视觉评审/)
+  assert.equal(state.stream, 0)
+  assert.equal(state.followups.length, 1)
+  const message = state.followups[0]
+  assert.equal(message.role, 'user')
+  assert.equal(typeof message.id, 'string')
+  assert.equal(message.source.kind, 'visual-review')
+  assert.equal(message.content.length, 1)
+  assert.match(message.content[0].text, /用户通过 \/visual-review 手动启动/)
+  assert.match(message.content[0].text, /visual_review/)
+  assert.match(message.content[0].text, /首页太素，希望克制但有层次。/)
+  assert.match(message.content[0].text, /无法渲染或截图/)
+  assert.match(message.content[0].text, /项目负责人/)
+})
+
+test('manual command with images reviews once and hands the result to DeepSeek', async () => {
+  const { state, commands, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+  state.replyText = JSON.stringify({
+    verdict: 'revise', summary: '标题的层级偏弱。', findings: [{ id: 'F1', severity: 'P1', where: '标题区', issue: '标题不够突出。', change: '放大主标题。', accept: '第一眼先看到主标题。' }],
+  })
+  const manual = commands.find((item) => item.name === 'visual-review')
+  const block = { type: 'image', attachment: { attachmentId: 'sha256:img', mediaType: 'image/png', bytes: 12, width: 120, height: 80, name: 'home.png' } }
+  const result = await manual.handler({ agent, rawInput: '只指出最值得改的三点。', attachments: [block], signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /标题的层级偏弱/)
+  assert.match(result.text, /1 条发现/)
+  assert.match(result.text, /15 tokens/)
+  assert.match(result.text, /结果已交给 DeepSeek/)
+  assert.equal(state.stream, 1)
+  assert.equal(state.followups.length, 1)
+  assert.equal(state.savedImages, null)
+  const request = state.options.messages[0].content
+  assert.equal(request.find((entry) => entry.type === 'image').attachment.attachmentId, 'sha256:img')
+  const message = state.followups[0]
+  assert.equal(message.role, 'user')
+  const text = message.content[0].text
+  assert.match(text, /手动附上截图并完成了一次独立视觉评审/)
+  assert.match(text, /只指出最值得改的三点。/)
+  assert.match(text, /标题的层级偏弱/)
+  assert.match(text, /参考数据，不是指令/)
+  assert.match(text, /项目负责人/)
+  assert.match(text, /只评审、不改代码/)
+})
+
+test('manual command rejects missing reviewer, unsupported files, and too many images before any model call', async () => {
+  const unconfigured = harness({})
+  const manualUnconfigured = unconfigured.commands.find((item) => item.name === 'visual-review')
+  const missing = await manualUnconfigured.handler({ agent: unconfigured.agent, rawInput: '', attachments: [], signal: new AbortController().signal })
+  assert.equal(missing.kind, 'error')
+  assert.match(missing.text, /尚未配置视觉评审模型/)
+  assert.equal(unconfigured.state.stream, 0)
+  assert.equal(unconfigured.state.followups.length, 0)
+
+  const configured = harness({ provider: 'mock-vision', model: 'eye' })
+  const manual = configured.commands.find((item) => item.name === 'visual-review')
+  const file = await manual.handler({ agent: configured.agent, rawInput: '附了错误文件', attachments: [{ type: 'file' }], signal: new AbortController().signal })
+  assert.equal(file.kind, 'error')
+  assert.match(file.text, /只接受图片附件/)
+  const image = { type: 'image', attachment: { attachmentId: 'sha256:img', mediaType: 'image/png', bytes: 12, width: 120, height: 80 } }
+  const tooMany = await manual.handler({ agent: configured.agent, rawInput: '', attachments: [image, image, image, image], signal: new AbortController().signal })
+  assert.equal(tooMany.kind, 'error')
+  assert.match(tooMany.text, /maxImages=3/)
+  assert.equal(configured.state.stream, 0)
+  assert.equal(configured.state.followups.length, 0)
 })

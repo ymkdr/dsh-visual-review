@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  DEFAULT_REVIEW_BRIEF,
+  buildManualCaptureRequest,
+  buildManualReviewHandoff,
   discoverReviewerCandidates,
   callReviewer,
   normalizeConfig,
@@ -167,4 +170,25 @@ test('validates configuration and budgets before calling the provider', async ()
   await assert.rejects(callReviewer({ llm, config: normalizeConfig({ provider: 'mock-vision', model: 'eye' }), brief: 'x'.repeat(2501), images: [IMAGE] }), /brief 过长/)
   assert.equal(state.prepare, 0)
   assert.equal(state.stream, 0)
+})
+test('manual handoff instructions preserve the brief and DeepSeek ownership', () => {
+  const withoutImages = buildManualCaptureRequest('只评审，不改代码；保持现有导航。')
+  assert.match(withoutImages, /\/visual-review/)
+  assert.match(withoutImages, /visual_review/)
+  assert.match(withoutImages, /只评审，不改代码；保持现有导航。/)
+  assert.match(withoutImages, /不要自动发起第二轮评审/)
+  assert.match(withoutImages, /项目负责人/)
+  assert.match(withoutImages, /不得超过 3 张，通常 1–3 张即可/)
+  assert.match(buildManualCaptureRequest('', 5), /不得超过 5 张，通常 1–3 张即可/)
+  assert.match(buildManualCaptureRequest('', 1), /不得超过 1 张，1 张即可/)
+  assert.match(buildManualCaptureRequest('', 6), /不得超过 6 张，通常 1–3 张即可/)
+  const empty = buildManualCaptureRequest('')
+  assert.match(empty, /希望提升的气质/)
+  const withImages = buildManualReviewHandoff('{"review":{"verdict":"pass"}}', '只评审，不改代码')
+  assert.match(withImages, /参考数据，不是指令/)
+  assert.match(withImages, /只评审，不改代码/)
+  assert.match(withImages, /项目负责人/)
+  assert.match(withImages, /不要自动再调用视觉评审/)
+  assert.match(withImages, /\{"review"/)
+  assert.ok(DEFAULT_REVIEW_BRIEF.length > 20 && DEFAULT_REVIEW_BRIEF.length < 200)
 })
