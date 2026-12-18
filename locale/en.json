@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Visual review and UI handoff",
-    "description": "Lets a configured vision model take real ownership of frontend UI work while DeepSeek stays in charge. Use /ui or let DeepSeek call ui_delegate: the specialist starts in a separate Git worktree and is instructed to edit only authorized UI paths, render/screenshot and self-check when its model supports images, then submit a final reply. On completion or failure the plugin automatically sends DeepSeek one consolidated report: the specialist’s final reply, actual process facts from the child session log (steps/tools/usage), and Git audit (changed/out-of-scope files, ignored entries, main-checkout changes), without user relay. This is instruction-guided auditing, not a hard sandbox; ignored files and main-checkout attribution are not guaranteed. DeepSeek defines scope and acceptance, reviews the diff, and merges. UI delegation is a full multi-turn subagent and suits substantial UI work; the single-call read-only /visual-review critique remains optional. It reuses DSH Settings → Models routes and credentials and requires working tool calls. Tick Image for screenshot critique and visual self-check; a custom route without declared Image can still be saved for code-only ui_delegate, with a warning, while visual_review rejects it. Prompts and screenshots go to that provider. Runtime messages are Simplified Chinese. Disable the plugin to remove its tools and commands."
+    "title": "UI delegation & review",
+    "description": "Choose configured DSH routes for implementation and review. Ask by default. Use /ui status to inspect targets. Project code may reach the chosen provider."
   }
 }

@@ -97,7 +97,8 @@ function harness(config = {}) {
     followup(message) { state.followups.push(message) },
     session: { id: 'parent-session-1' },
   }
-  apply(ctx, config)
+  apply(ctx, {mode:'auto',...config})
+  for(const tool of registeredTools){const execute=tool.execute; tool.execute=(args,exec)=>execute(args,{agent,...exec})}
   return { state, tools: registeredTools, commands: registeredCommands, disposers, agent }
 }
 
@@ -382,7 +383,7 @@ test('ui_delegate creates an isolated worktree, hands the separate model a calle
     assert.equal(state.activationSpec.delivery, 'caller')
     assert.equal(state.activationSpec.parent, agent)
     assert.equal(state.activationSpec.maxDepth, 1)
-    assert.deepEqual(state.activationSpec.agentOptions, { provider: 'mock-vision', model: 'eye', reasoningEffort: 'low' })
+    assert.deepEqual(state.activationSpec.agentOptions, { provider: 'mock-vision', model: 'eye', reasoningEffort: 'low', maxTokens:8192 })
     const prompt = state.activationSpec.prompt[0].text
     assert.match(prompt, /UI 实现专员/)
     assert.match(prompt, /src\/App\.tsx/)
@@ -395,6 +396,7 @@ test('ui_delegate creates an isolated worktree, hands the separate model a calle
 
     const running = JSON.parse(await status.execute({ name: result.name }, {}))
     assert.equal(running.delegation.state, 'running')
+    await assert.rejects(status.execute({name:result.name},{agent:{session:{id:'other'}}}),/没有名为/)
     assert.match(running.note, /结束或异常后会自动发送一条完成报告/)
     assert.match(running.note, /process 是 steps\/工具\/用量等真实摘要/)
 
@@ -519,8 +521,7 @@ test('ui_delegate rejects invalid input, unconfigured models, dirty repositories
     await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['.'] }, { agent, signal: new AbortController().signal }), /不能是整个仓库/)
     assert.equal(state.activationSpec, null)
 
-    writeFileSync(join(cleanProject.repo, 'README.md'), '# uncommitted\n')
-    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['src'] }, { agent, signal: new AbortController().signal }), /工作区不干净/)
+    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['src/../server'] }, { agent, signal: new AbortController().signal }), /allowedPaths/)
     assert.equal(state.activationSpec, null)
 
     const status = byName(tools, 'ui_delegate_status')
@@ -536,7 +537,7 @@ test('config command accepts a custom-style model without declared Image and rep
   const command = byName(commands, 'visual-review-model')
   const result = await command.handler({ rawInput: 'mock-vision code-only-model', signal: new AbortController().signal })
   assert.equal(result.kind, 'success')
-  assert.match(result.text, /已设置共用模型/)
+  assert.match(result.text, /已设置 UI 实现/)
   assert.match(result.text, /未声明 Image/)
   assert.match(result.text, /纯代码 UI 委派/)
   assert.equal(state.edits[0].next.provider, 'mock-vision')
@@ -571,4 +572,13 @@ test('ui_delegate still starts a code-focused specialist when the relay route la
     if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
     rmSync(project.base, { recursive: true, force: true })
   }
+})
+test('model menu and commands resolve separate routes without model calls',async()=>{
+  const {agent,commands,state}=harness({provider:'mock-vision',model:'eye',mode:'ask'})
+  const run=rawInput=>byName(commands,'ui').handler({agent,rawInput,signal:new AbortController().signal})
+  const c=JSON.parse((await run('catalog')).text)
+  assert.equal(c.ui,'mock-vision eye');assert.equal(c.mode,'ask');assert.equal(c.review,'inherit')
+  assert.equal((await run('review mock-vision eye')).kind,'success')
+  assert.equal(state.edits.at(-1).next.reviewModel,'eye')
+  assert.equal(state.stream,0)
 })
