@@ -63,13 +63,16 @@ function fakeLlm({ text = VALID, modalities = ['text', 'image'], finish = { kind
 }
 
 test('normalizes defaults and rejects invalid numeric budgets', () => {
-  assert.deepEqual(normalizeConfig(), { provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3, reasoningEffort: '' })
+  assert.deepEqual(normalizeConfig(), { provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3, reasoningEffort: '', tokenLimit: 0 })
   assert.equal(normalizeConfig({ provider: ' p ', model: ' m ' }).provider, 'p')
   assert.equal(normalizeConfig({ reasoningEffort: 'AUTO' }).reasoningEffort, '')
   assert.equal(normalizeConfig({ reasoningEffort: 'Low' }).reasoningEffort, 'Low')
   assert.throws(() => normalizeConfig({ maxOutputTokens: 127 }), /maxOutputTokens/)
   assert.throws(() => normalizeConfig({ maxImages: 1.5 }), /maxImages/)
   assert.throws(() => normalizeConfig({ provider: 1 }), /provider/)
+  assert.equal(normalizeConfig({ tokenLimit: 75000 }).tokenLimit, 75000)
+  assert.throws(() => normalizeConfig({ tokenLimit: -1 }), /tokenLimit/)
+  assert.throws(() => normalizeConfig({ tokenLimit: 1.5 }), /tokenLimit/)
 })
 
 test('finds only configured image-capable candidates', async () => {

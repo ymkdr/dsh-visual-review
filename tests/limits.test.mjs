@@ -24,3 +24,21 @@ test('budget monitors only the specialist, emits once per stage and stops once',
  for(const id of ['other','a','a','a']){emit({id},{type:'step/start',data:{}});emit({id},{type:'assistant/message',data:{usage:{totalTokens:55}}})}
  await Promise.resolve();stop();assert.equal(stops,1);assert.equal(notices,1)
 })
+
+test('a running delegation token limit can be raised or lowered immediately', async () => {
+  let emit, stops = 0
+  const limits = { steps: 5, tokens: 100, minutes: 1 }
+  const record = { childId: 'a' }
+  const stop = monitor({ on: (_, fn) => { emit = fn } }, record, { inject() {} }, { dispose() { stops += 1 } }, limits)
+  emit({ id: 'a' }, { type: 'assistant/message', data: { usage: { totalTokens: 60 } } })
+  assert.equal(stops, 0)
+  assert.equal(stop.setTokenLimit(200), true)
+  emit({ id: 'a' }, { type: 'assistant/message', data: { usage: { totalTokens: 60 } } })
+  assert.equal(stops, 0)
+  assert.equal(stop.setTokenLimit(100), true)
+  await Promise.resolve()
+  assert.equal(stops, 1)
+  assert.match(record.budgetReason, /调整后的 token/)
+  assert.equal(stop.setTokenLimit(500), false)
+  stop()
+})

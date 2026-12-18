@@ -13,6 +13,8 @@ test('/ui s exposes subcommands without sending arbitrary text', () => {
   assert.deepEqual(values('/ui s'), ['/ui settings', '/ui status', '/ui standard'])
   assert.deepEqual(values('/ui flow s'), ['/ui flow smart', '/ui flow self', '/ui flow split'])
   assert.deepEqual(values('/ui f'), ['/ui flow '])
+  assert.deepEqual(values('/ui t'), ['/ui tokens '])
+  assert.deepEqual(values('/ui tokens '), ['/ui tokens default'])
 })
 test('completed and non-matching commands do not keep a suggestion open', () => {
   assert.deepEqual(values('/ui settings'), [])

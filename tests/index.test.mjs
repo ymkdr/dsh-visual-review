@@ -57,7 +57,7 @@ function harness(config = {}) {
   }
   const editor = {
     async edit(entry, change) {
-      const next = change({ provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3, reasoningEffort: '' }, {})
+      const next = change({ provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3, reasoningEffort: '', tokenLimit: 0 }, {})
       state.edits.push({ entry, next })
     },
   }
@@ -141,8 +141,8 @@ async function waitForDelegation(statusTool, name, predicate) {
 
 test('registers review tools and UI delegation tool/command entry points', () => {
   const { tools, commands, disposers } = harness({})
-  assert.equal(tools.length, 3)
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['ui_delegate', 'ui_delegate_status', 'visual_review'])
+  assert.equal(tools.length, 4)
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['ui_adjust_token_limit', 'ui_delegate', 'ui_delegate_status', 'visual_review'])
   const visual = byName(tools, 'visual_review')
   assert.equal(visual.host, 'independent')
   assert.equal(visual.parameters.required.length, 2)
@@ -608,4 +608,50 @@ test('bare flow, review and vision show usage without launching a delegation', a
   assert.equal(state.followups.length, 0)
   assert.equal(state.edits.length, 0)
   assert.equal(state.stream, 0)
+})
+
+test('token limit is independently configurable and budget presets reset it', async () => {
+  const { agent, commands, state } = harness({ provider: 'mock-vision', model: 'eye', mode: 'ask', tokenLimit: 90000 })
+  const run = rawInput => byName(commands, 'ui').handler({ agent, rawInput, signal: new AbortController().signal })
+  assert.match((await run('settings')).text, /90000/)
+  assert.equal((await run('tokens 120000')).kind, 'success')
+  assert.equal(state.edits.at(-1).next.tokenLimit, 120000)
+  assert.equal((await run('tokens default')).kind, 'success')
+  assert.equal(state.edits.at(-1).next.tokenLimit, 0)
+  assert.equal((await run('standard')).kind, 'success')
+  assert.equal(state.edits.at(-1).next.budget, 'standard')
+  assert.equal(state.edits.at(-1).next.tokenLimit, 0)
+  assert.equal((await run('tokens invalid')).kind, 'error')
+  assert.equal(state.stream, 0)
+})
+
+test('lead can adjust the token limit of its running delegation only', async () => {
+  const project = makeGitProject()
+  let worktreePath
+  try {
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'eye', tokenLimit: 5000 })
+    state.projectDir = project.repo
+    const delegate = byName(tools, 'ui_delegate')
+    const status = byName(tools, 'ui_delegate_status')
+    const adjust = byName(tools, 'ui_adjust_token_limit')
+    const signal = new AbortController().signal
+    const result = JSON.parse(await delegate.execute({ task: '重构登录页，保留接口与现有功能。', allowedPaths: ['src/App.tsx'] }, { agent, signal }))
+    worktreePath = result.worktreePath
+    assert.equal(result.limits.tokens, 5000)
+    assert.match(result.budget, /5000/)
+    assert.equal(state.activationSpec.agentOptions.maxTokens, 8192)
+    await assert.rejects(adjust.execute({ name: result.name, tokenLimit: 6000 }, { agent: { session: { id: 'other-session' } }, signal }), /当前会话没有|没有名为/)
+    const changed = JSON.parse(await adjust.execute({ name: result.name, tokenLimit: 8000 }, { agent, signal }))
+    assert.equal(changed.tokenLimit, 8000)
+    assert.equal(changed.stopping, false)
+    const got = JSON.parse(await status.execute({ name: result.name }, { agent, signal }))
+    assert.equal(got.delegation.limits.tokens, 8000)
+    await assert.rejects(adjust.execute({ name: result.name, tokenLimit: 0 }, { agent, signal }), /整数/)
+    state.childResult({ stopReason: 'completed', output: [{ type: 'text', text: '完成登录页。' }] })
+    await waitForDelegation(status, result.name, item => item.state === 'completed')
+    await assert.rejects(adjust.execute({ name: result.name, tokenLimit: 9000 }, { agent, signal }), /已经结束/)
+  } finally {
+    if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
+    rmSync(project.base, { recursive: true, force: true })
+  }
 })

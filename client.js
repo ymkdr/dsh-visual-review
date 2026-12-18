@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const TOP = [
       ['settings', '查看分工、当前模型和配置教程'],
       ['status', '查看当前主模型、UI 模型、评审模型和预算'],
+      ['tokens', '查看或设置每次委派的累计 Token 上限'],
       ['flow', '选择分工策略：smart / lead / self / split'],
       ['review', '设置独立视觉评审模型，或跟随实现模型'],
       ['vision', '检查某个模型是否声明 Image 输入'],
@@ -51,11 +52,17 @@ window.__ModuleLoader__.load({
         }];
         return [];
       }
+      if (first === 'tokens') {
+        const tail = words.slice(1).join(' ').toLowerCase();
+        if (tail === 'default') return [];
+        if (!tail || 'default'.startsWith(tail)) return [{ value: '/ui tokens default', description: '恢复当前预算档位的默认 Token 上限' }];
+        return [];
+      }
       if (first === 'vision') return [];
       if (words.length > 1) return [];
       if (TOP.some(([name]) => name === first)) return [];
       return TOP.filter(([name]) => name.startsWith(first)).map(([name, description]) => ({
-        value: name === 'flow' || name === 'review' || name === 'vision' ? '/ui ' + name + ' ' : '/ui ' + name,
+        value: ['flow', 'review', 'vision', 'tokens'].includes(name) ? '/ui ' + name + ' ' : '/ui ' + name,
         description,
       }));
     }
