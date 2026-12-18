@@ -1,3 +1,4 @@
+import {flows,plan,instructions} from './lib/flow.js'
 import { budgets, gate, route, settings } from './lib/policy.js'
 import { monitor } from './lib/monitor.js'
 import { recovery } from './lib/recovery.js'
@@ -226,7 +227,7 @@ function buildDelegationNotice(record) {
   return lines.join('\n')
 }
 
-async function finalizeDelegation(ctx, record, parentAgent, result, fatalError) {
+async function finalizeDelegation(ctx, record, parentAgent, result, fatalError,policy) {
   record.finishedAt = new Date().toISOString()
   let finalState = 'error'
   if (fatalError !== undefined) {
@@ -242,7 +243,9 @@ async function finalizeDelegation(ctx, record, parentAgent, result, fatalError) 
   }
   await auditDelegation(ctx, record)
   record.state = finalState
-  const notice = buildDelegationNotice(record)
+  const ready=record.state==='completed' && !record.budgetReason && !record.changeCheckError && !record.outOfScopeFiles.length && record.changedFiles.length>0
+  if(ready && record.workflow?.external) policy?.allowReview(parentAgent,record.name,record.workflow.reviewer)
+  const notice = buildDelegationNotice(record)+(ready && record.workflow?.external?'\n'+instructions(record.workflow)+` 调用时传 delegation=${record.name}`:'')
   try {
     parentAgent.followup(pluginNotice(notice))
     record.notified = true
@@ -259,6 +262,7 @@ export function apply(ctx, rawConfig) {
   const ui = settings(rawConfig ?? {}, normalizeConfig(rawConfig ?? {}))
   const config = ui.reviewModel ? {...ui,provider:ui.reviewProvider,model:ui.reviewModel,reasoningEffort:''} : ui
   const policy = gate(ctx,ui)
+  const reviewerConfig=config
   const sessions = new Map(), busy = new Set()
 
   const storage = ctx.on ? recovery(ctx,async (agent,r)=>{
@@ -275,7 +279,7 @@ export function apply(ctx, rawConfig) {
     return sessions.get(id)
   }
   ctx.effect(() => () => { manifests.clear(); sessions.clear() })
-  if(ui.mode!=='manual') ctx.get('systemPrompt')?.section({name:'ui-specialist',order:9450,text:`新界面、整体改版或明显强调审美时，先说明理由和目标，优先用 ui_delegate 从设计开始实现（${route(ui)}，${ui.budget}）；仅已有页面点评用 visual_review（${route(config)}）。${ui.mode==='ask'?'工具返回待确认时转告用户并等 /ui yes。':'自动模式，仅在确有必要时调用。'}未配置先提示 /visual-review-model；小修和非 UI 自行完成；遵守用户拒绝。`})
+  if(ui.mode!=='manual') ctx.get('systemPrompt')?.section({name:'ui-specialist',order:9450,text:`策略 ${ui.flow}。lead 表示主代理自己实现，交付前截图调用 visual_review 一次。其他策略下，若 ui_delegate 返回 local，请主代理执行返回的指示。新界面、整体改版或明显强调审美时，先说明理由和目标，优先用 ui_delegate 从设计开始实现（${route(ui)}，${ui.budget}）；仅已有页面点评用 visual_review（${route(config)}）。${ui.mode==='ask'?'工具返回待确认时转告用户并等 /ui yes。':'自动模式，仅在确有必要时调用。'}未配置先提示 /visual-review-model；小修和非 UI 自行完成；遵守用户拒绝。`})
 
   // Plain ToolDefinition object: a locally linked bundle cannot resolve
   // @deepseek-ai/* imports, so the only imports here are Node built-ins.
@@ -291,6 +295,7 @@ export function apply(ctx, rawConfig) {
           type: 'string',
           description: 'Concise brief: screen purpose, intended feel, hard constraints, and what must not change. Keep it under 1200 characters.',
         },
+        delegation: {type:'string',description:'For a requested post-implementation review only: exact UI task name from completion.'},
         images: {
           type: 'array',
           items: { type: 'string' },
@@ -326,7 +331,7 @@ export function apply(ctx, rawConfig) {
       policy.check(exec.agent,config)
       const skip=policy.reviewChoice(exec.agent,supportsImageInput(await resolveConfiguredModel(llm,config,exec.signal)))
       if(skip)return JSON.stringify({status:policy.confirmed(exec.agent)?'skipped':'awaiting_confirmation',message:skip})
-      const request = policy.authorize(exec.agent,'review',brief,imagesInput,config)
+      const request = args.delegation ? policy.consumeReview(exec.agent,args.delegation,route(config)) : policy.authorize(exec.agent,'review',brief,imagesInput,config)
       if(request) return request
       const prepared = await prepareReviewer(llm, config, exec.signal)
       const images = await loadImages(imagesInput, attachments, config.maxImages, exec.signal)
@@ -379,8 +384,9 @@ export function apply(ctx, rawConfig) {
       }
       // Resolve the shared DSH route before creating anything; this sends no model request.
       // UI delegation can still run as a code-only specialist when Image is not declared.
-      const modelInfo = await resolveConfiguredModel(llm, config, exec.signal)
-      const supportsImages = supportsImageInput(modelInfo)
+      const workflow=await plan(llm,ui,reviewerConfig,exec.agent,exec.signal)
+      if(workflow.local)return JSON.stringify({status:'local',message:'主代理实现 UI。'+instructions(workflow)})
+      const supportsImages=workflow.own
       const subagents = ctx.get('subagents')
       if (subagents === undefined || typeof subagents.startActivation !== 'function') throw new Error('当前环境未启用 DSH 子代理服务（ctx.subagents），无法启动 UI 专员。')
       const workingDirectory = ctx.get('workingDirectory')
@@ -390,7 +396,7 @@ export function apply(ctx, rawConfig) {
       const cwd = workingDirectory.get(exec.agent.session)
       const sid = exec.agent.session.id, delegations = records(sid)
       if (busy.has(sid)) throw Error('已有 UI 专员工作中，等待自动回传，勿重复委派。')
-      const request = policy.authorize(exec.agent,'ui',task,allowedPaths,ui,supportsImages)
+      const request = policy.authorize(exec.agent,'ui',task,allowedPaths,ui,supportsImages||workflow.external,workflow.detail)
       if(request) return request
       busy.add(sid)
       let started=false
@@ -428,7 +434,7 @@ export function apply(ctx, rawConfig) {
           name,
           childId: String(activation.childId),
           state: 'running',
-          taskPreview: clipText(task, 320), route:route(ui), budget:ui.budget, snapshot:!!worktree.snapshot,
+          workflow, taskPreview: clipText(task, 320), route:route(ui), budget:ui.budget, snapshot:!!worktree.snapshot,
           allowedPaths,
           repoRoot: worktree.repoRoot,
           worktreePath: worktree.worktreePath,
@@ -463,7 +469,7 @@ export function apply(ctx, rawConfig) {
         const finish = async (result,error)=>{
           try {
             stop?.()
-            await finalizeDelegation(ctx,record,exec.agent,result,error)
+            await finalizeDelegation(ctx,record,exec.agent,result,error,policy)
           } catch(e) {
             record.state='error'; record.diagnostic=messageOf(e)
             try { exec.agent.followup(pluginNotice(`${name} 汇总失败，请检查 ${worktree.worktreePath}`)) } catch {}
@@ -478,7 +484,7 @@ export function apply(ctx, rawConfig) {
           branch: worktree.branch,
           baseCommit: worktree.baseCommit,
           allowedPaths,
-          imageInput: supportsImages,
+          imageInput: supportsImages, workflow,
           notice: `UI 专员正在独立 worktree 中工作。期间不要直接修改 allowedPaths 内的文件，也不要让用户同步进度。完成后插件会自动把最终答复、真实过程摘要与 Git 审计作为一条完成报告发回本会话；运行中可用 ui_delegate_status 按需查看。请审查报告与分支 diff，再决定合并、返工或重试。`,
         })
       } finally { if(!started) busy.delete(sid) }
@@ -534,7 +540,7 @@ export function apply(ctx, rawConfig) {
               `策略：${ui.mode} ｜ ${policy.cost}`,
               '查看候选：/visual-review-model；设置实现：/visual-review-model 提供商 模型',
               '单独设置截图评审：/ui review 提供商 模型；跟随实现：/ui review inherit',
-              '写 UI 需要工具调用；看截图才需要 Image。',
+              `分工 ${ui.flow}：/ui flow smart 自动、lead 主代理写、self 专员自检、split 独立复核。/ui vision 提供商 模型 检查 Image 声明。`,
               '先询问 /ui ask ｜ 自动 /ui auto ｜ 手动 /ui manual',
               '轻量 /ui light ｜ 标准 /ui standard ｜ 深度 /ui deep',
               '修改设置会影响当前配置的所有会话。',
@@ -560,7 +566,23 @@ export function apply(ctx, rawConfig) {
             await ctx.get('configEditor').edit(ctx.fiber.entry, c=>({...c,[key]:brief}))
             return {kind:'success',text:`已设置 ${key}=${brief}（当前配置的所有会话）。`}
           }
-          if(brief==='status') return {kind:'success',text:`主模型 ${route(agent.model?.current?.())}；UI ${route(ui)}；评审 ${route(ui.reviewModel?{provider:ui.reviewProvider,model:ui.reviewModel}:ui)}；${ui.mode} · ${policy.cost}`}
+          if(brief==='status') return {kind:'success',text:`分工 ${ui.flow}；主模型 ${route(agent.model?.current?.())}；UI ${route(ui)}；评审 ${route(ui.reviewModel?{provider:ui.reviewProvider,model:ui.reviewModel}:ui)}；${ui.mode} · ${policy.cost}`}
+          if(brief.startsWith('flow ')){
+            const flow=brief.slice(5).trim()
+            if(!flows.includes(flow))throw Error('有效策略：smart / lead / self / split')
+            await ctx.get('configEditor').edit(ctx.fiber.entry,c=>({...c,flow}))
+            return {kind:'success',text:'已设置 UI 分工：'+flow}
+          }
+          if(brief.startsWith('vision ')){
+            const [,provider,model]=brief.split(/\s+/)
+            const info=await resolveConfiguredModel(ctx.get('llm'),{...ui,provider,model,reasoningEffort:''},signal)
+            return {kind:'success',text:provider+'/'+model+'：'+(supportsImageInput(info)?'DSH 已声明 Image；中转站实际识图仍需实测。':'DSH 未声明 Image，尚未请求中转站。Responses 不会自动开启图片；在设置 → 模型编辑该模型，输入类型选 Text 和 Image。')}
+          }
+          if(ui.flow==='lead'||(ui.flow==='smart' && ui.model && route(agent.model?.current?.())===route(ui))){
+            const p=await plan(ctx.get('llm'),ui,reviewerConfig,agent,signal)
+            agent.followup(pluginNotice('主代理直接实现 UI：'+brief+'。'+instructions(p)))
+            return {kind:'success',text:'由主代理实现。'+p.detail}
+          }
           if(ui.model) policy.check(agent)
         } catch(e) {return {kind:'error',text:messageOf(e)}}
         if (brief.length > MAX_BRIEF_CHARS) return { kind: 'error', text: `UI 要求过长（${brief.length} 字符）；请压缩到 ${MAX_BRIEF_CHARS} 字符以内。` }
@@ -579,15 +601,16 @@ export function apply(ctx, rawConfig) {
         const supportsImages = supportsImageInput(modelInfo)
         if (typeof agent?.followup !== 'function') return { kind: 'error', text: '当前环境无法把 UI 接手请求交给 DeepSeek（缺少 agent.followup）。' }
         try {
-          const question=policy.manualChoice(agent,brief,supportsImages)
+          const p=await plan(ctx.get('llm'),ui,reviewerConfig,agent,signal)
+          const question=policy.manualChoice(agent,brief,supportsImages||p.external)
           if(question) return {kind:'success',text:question}
           policy.allow(agent,'ui')
-          agent.followup(pluginNotice(buildUiCommandRequest(brief)+(supportsImages?'':'\n跳过图片阶段，不再询问图片能力。')+`\n目标 ${route(ui)}；${policy.cost}。`))
+          agent.followup(pluginNotice(buildUiCommandRequest(brief)+p.detail+(supportsImages||p.external?'':'\n跳过图片阶段，不再询问图片能力。')+`\n目标 ${route(ui)}；${policy.cost}。`))
         } catch (error) {
           return { kind: 'error', text: `无法启动 UI 委派流程：${messageOf(error)}` }
         }
 
-        return { kind: 'success', text: `目标 ${route(ui)} · ${policy.cost}。已把 UI 接手请求交给 DeepSeek：它会明确工作包、授权路径和验收标准，再启动 UI 专员。UI 专员的最终答复与过程摘要会自动回到当前会话，无需你同步进度。` }
+        return { kind: 'success', text: `目标 ${route(ui)} · ${policy.cost}。${typeof p!=='undefined'?p.detail:''}已把 UI 接手请求交给 DeepSeek：它会明确工作包、授权路径和验收标准，再启动 UI 专员。UI 专员的最终答复与过程摘要会自动回到当前会话，无需你同步进度。` }
       },
     })
     // One manual entry for the whole loop. With screenshots it reviews now and hands
