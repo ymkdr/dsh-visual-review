@@ -356,8 +356,18 @@ test('manual /ui asks DeepSeek to create the scope and start ui_delegate when th
   const warning = await byName(noImage.commands, 'ui').handler({ agent: noImage.agent, rawInput: '先做纯代码 UI 改进', signal: new AbortController().signal })
   assert.equal(warning.kind, 'success')
   assert.match(warning.text, /未声明 Image/)
-  assert.match(warning.text, /只能做纯代码 UI 实现/)
-  assert.equal(noImage.state.followups.length, 1)
+  const manual=byName(noImage.commands,'ui')
+  const run=rawInput=>manual.handler({agent:noImage.agent,rawInput,signal:new AbortController().signal})
+  assert.equal(noImage.state.followups.length,0)
+  await run('yes')
+  assert.match(noImage.state.followups[0].content[0].text,/先做纯代码 UI 改进/)
+  assert.doesNotMatch((await run('第二页')).text,/未声明 Image/)
+  assert.equal(noImage.state.followups.length,2)
+  const skip=await byName(noImage.commands,'visual-review').handler({agent:noImage.agent,rawInput:'',attachments:[],signal:new AbortController().signal})
+  assert.match(skip.text,/已跳过/); assert.equal(noImage.state.stream,0)
+  noImage.state.modalities=['text','image'];await run('支持图像')
+  noImage.state.modalities=['text'];assert.match((await run('再次切换')).text,/未声明 Image/)
+  await run('no');assert.equal(noImage.state.activationSpec,null)
 })
 
 test('ui_delegate creates an isolated worktree, hands the separate model a caller-delivered subagent, and auto-sends one audited report', async () => {
@@ -538,8 +548,7 @@ test('config command accepts a custom-style model without declared Image and rep
   const result = await command.handler({ rawInput: 'mock-vision code-only-model', signal: new AbortController().signal })
   assert.equal(result.kind, 'success')
   assert.match(result.text, /已设置 UI 实现/)
-  assert.match(result.text, /未声明 Image/)
-  assert.match(result.text, /纯代码 UI 委派/)
+  assert.doesNotMatch(result.text, /未声明 Image/)
   assert.equal(state.edits[0].next.provider, 'mock-vision')
   assert.equal(state.edits[0].next.model, 'code-only-model')
   assert.equal(state.stream, 0)
@@ -549,20 +558,23 @@ test('ui_delegate still starts a code-focused specialist when the relay route la
   const project = makeGitProject()
   let worktreePath
   try {
-    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'code-only-model' })
+    const { state, tools, agent, commands } = harness({ provider: 'mock-vision', model: 'code-only-model' })
     state.modalities = ['text']
     state.projectDir = project.repo
     const delegate = byName(tools, 'ui_delegate')
     const status = byName(tools, 'ui_delegate_status')
+    const first = JSON.parse(await delegate.execute({task:'仅用代码重构设置页组件；如无法看图请如实说明。',allowedPaths:['src/App.tsx']},{agent,signal:new AbortController().signal}))
+    assert.equal(first.status,'awaiting_confirmation');assert.equal(state.activationSpec,null)
+    await byName(commands,'ui').handler({agent,rawInput:'yes'})
     const result = JSON.parse(await delegate.execute({ task: '仅用代码重构设置页组件；如无法看图请如实说明。', allowedPaths: ['src/App.tsx'] }, { agent, signal: new AbortController().signal }))
     worktreePath = result.worktreePath
     assert.equal(result.status, 'running')
     assert.equal(result.imageInput, false)
-    assert.match(result.notice, /未声明 Image/)
-    assert.match(result.notice, /只能做纯代码实现/)
+    assert.doesNotMatch(result.notice, /未声明 Image/)
+
     assert.match(state.activationSpec.prompt[0].text, /当前路由未声明 Image/)
     assert.match(state.activationSpec.prompt[0].text, /不能可靠读取渲染截图/)
-    assert.match(state.activationSpec.prompt[0].text, /无法查看截图的说明/)
+    assert.match(state.activationSpec.prompt[0].text, /跳过截图、读图/)
     assert.equal(state.stream, 0)
     state.childResult({ stopReason: 'completed', output: [{ type: 'text', text: '完成代码级 UI 改造，未能读截图。' }] })
     const finished = await waitForDelegation(status, result.name, (item) => item.state === 'completed')
@@ -573,11 +585,16 @@ test('ui_delegate still starts a code-focused specialist when the relay route la
     rmSync(project.base, { recursive: true, force: true })
   }
 })
-test('model menu and commands resolve separate routes without model calls',async()=>{
+test('settings shows the current route without sending any work or changing preferences',async()=>{
   const {agent,commands,state}=harness({provider:'mock-vision',model:'eye',mode:'ask'})
   const run=rawInput=>byName(commands,'ui').handler({agent,rawInput,signal:new AbortController().signal})
-  const c=JSON.parse((await run('catalog')).text)
-  assert.equal(c.ui,'mock-vision eye');assert.equal(c.mode,'ask');assert.equal(c.review,'inherit')
+  const result=await run('settings')
+  assert.equal(result.kind,'success')
+  assert.match(result.text,/mock-vision\/eye/)
+  assert.match(result.text,/Image/)
+  assert.equal(state.followups.length,0)
+  assert.equal(state.edits.length,0)
+  assert.equal(state.stream,0)
   assert.equal((await run('review mock-vision eye')).kind,'success')
   assert.equal(state.edits.at(-1).next.reviewModel,'eye')
   assert.equal(state.stream,0)

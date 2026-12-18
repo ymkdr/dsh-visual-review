@@ -323,6 +323,9 @@ export function apply(ctx, rawConfig) {
       if (imagesInput.length > config.maxImages) throw new Error(`本次传入 ${imagesInput.length} 张截图，超过 maxImages=${config.maxImages}；请精选最有代表性的 ${config.maxImages} 张。`)
 
       // Check route and image capability before persisting local files or spending tokens.
+      policy.check(exec.agent,config)
+      const skip=policy.reviewChoice(exec.agent,supportsImageInput(await resolveConfiguredModel(llm,config,exec.signal)))
+      if(skip)return JSON.stringify({status:policy.confirmed(exec.agent)?'skipped':'awaiting_confirmation',message:skip})
       const request = policy.authorize(exec.agent,'review',brief,imagesInput,config)
       if(request) return request
       const prepared = await prepareReviewer(llm, config, exec.signal)
@@ -387,7 +390,7 @@ export function apply(ctx, rawConfig) {
       const cwd = workingDirectory.get(exec.agent.session)
       const sid = exec.agent.session.id, delegations = records(sid)
       if (busy.has(sid)) throw Error('已有 UI 专员工作中，等待自动回传，勿重复委派。')
-      const request = policy.authorize(exec.agent,'ui',task,allowedPaths)
+      const request = policy.authorize(exec.agent,'ui',task,allowedPaths,ui,supportsImages)
       if(request) return request
       busy.add(sid)
       let started=false
@@ -456,7 +459,7 @@ export function apply(ctx, rawConfig) {
         while(delegations.size>12) delegations.delete(delegations.keys().next().value)
         const stop = monitor(ctx,record,exec.agent,activation,policy.limits)
         const child = ctx.get('agents')?.get(activation.childId)
-        try {child?.ctx?.tools?.restrict({deny:['ui_delegate','visual_review','plugin_manager','subagent','subagent_fork','schedule_create','schedule_edit','enter_worktree','exit_worktree']})} catch { /* root checks remain active */ }
+        try {child?.ctx?.tools?.restrict({deny:[...(supportsImages?[]:['read_image']),'ui_delegate','visual_review','plugin_manager','subagent','subagent_fork','schedule_create','schedule_edit','enter_worktree','exit_worktree']})} catch { /* root checks remain active */ }
         const finish = async (result,error)=>{
           try {
             stop?.()
@@ -476,7 +479,7 @@ export function apply(ctx, rawConfig) {
           baseCommit: worktree.baseCommit,
           allowedPaths,
           imageInput: supportsImages,
-          notice: `UI 专员正在独立 worktree 中工作。期间不要直接修改 allowedPaths 内的文件，也不要让用户同步进度。完成后插件会自动把最终答复、真实过程摘要与 Git 审计作为一条完成报告发回本会话；运行中可用 ui_delegate_status 按需查看。请审查报告与分支 diff，再决定合并、返工或重试。${supportsImages ? '' : ' 注意：该模型未声明 Image，DSH 不会把截图内容交给它，只能做纯代码实现；如需视觉自检，请到 Settings → Models 为该模型勾选 Image 后重新委派。'}`,
+          notice: `UI 专员正在独立 worktree 中工作。期间不要直接修改 allowedPaths 内的文件，也不要让用户同步进度。完成后插件会自动把最终答复、真实过程摘要与 Git 审计作为一条完成报告发回本会话；运行中可用 ui_delegate_status 按需查看。请审查报告与分支 diff，再决定合并、返工或重试。`,
         })
       } finally { if(!started) busy.delete(sid) }
     },
@@ -519,17 +522,23 @@ export function apply(ctx, rawConfig) {
     commandCtx.commands.register({
       name: 'ui',
       description: '让 UI 专员接手当前项目前端界面：DeepSeek 定工作包与边界，审美模型在隔离分支实现并自检，过程自动回传',
-      input: { hint: '[想做的 UI 工作或期望气质]' },
+      input: { hint: '[UI 要求] 或 settings 查看分工和配置方式' },
       handler: async ({ agent, rawInput, signal }) => {
         const config = ui
         const brief = rawInput.trim()
         try {
-          if(brief==='catalog'){
-            const items=[],llm=ctx.get('llm')
-            for(const {id:provider} of llm.listProviders()){
-              try {for(const model of await llm.listModels(provider)) if(!/\s/.test(provider+model.id)) items.push({provider,model:model.id,image:supportsImageInput(model)})} catch {}
-            }
-            return {kind:'success',text:JSON.stringify({items,lead:route(agent.model?.current?.()),ui:ui.model?ui.provider+' '+ui.model:'',review:ui.reviewModel?ui.reviewProvider+' '+ui.reviewModel:'inherit',mode:ui.mode,budget:ui.budget})}
+          if (brief === 'settings') {
+            const reviewer = ui.reviewModel ? ui.reviewProvider + '/' + ui.reviewModel : route(ui)
+            return { kind: 'success', text: [
+              `主模型：${route(agent.model?.current?.())} ｜ UI 实现：${route(ui)} ｜ 截图评审：${reviewer}`,
+              `策略：${ui.mode} ｜ ${policy.cost}`,
+              '查看候选：/visual-review-model；设置实现：/visual-review-model 提供商 模型',
+              '单独设置截图评审：/ui review 提供商 模型；跟随实现：/ui review inherit',
+              '写 UI 需要工具调用；看截图才需要 Image。',
+              '先询问 /ui ask ｜ 自动 /ui auto ｜ 手动 /ui manual',
+              '轻量 /ui light ｜ 标准 /ui standard ｜ 深度 /ui deep',
+              '修改设置会影响当前配置的所有会话。',
+            ].join('\n') }
           }
           if(brief.startsWith('review ')){
             const [_,p,m,extra]=brief.split(/\s+/)
@@ -543,7 +552,8 @@ export function apply(ctx, rawConfig) {
             return {kind:'success',text:'截图评审：'+(inherit?'跟随 UI 实现':p+'/'+m)}
           }
           if(['yes','no'].includes(brief)) {
-            const answer=policy.reply(agent,brief); agent.followup(pluginNotice(answer)); return {kind:'success',text:answer}
+            const answer=policy.reply(agent,brief,b=>buildUiCommandRequest(b)+'\n仅做代码检查，跳过图片阶段，不再询问图片能力。')
+            agent.followup(pluginNotice(answer)); return {kind:'success',text:brief==='yes'?'已确认，主代理将继续。':'已取消本次外部调用。'}
           }
           if (/^(ask|auto|manual|light|standard|deep)$/.test(brief)) {
             const key = Object.hasOwn(budgets,brief)?'budget':'mode'
@@ -569,13 +579,15 @@ export function apply(ctx, rawConfig) {
         const supportsImages = supportsImageInput(modelInfo)
         if (typeof agent?.followup !== 'function') return { kind: 'error', text: '当前环境无法把 UI 接手请求交给 DeepSeek（缺少 agent.followup）。' }
         try {
+          const question=policy.manualChoice(agent,brief,supportsImages)
+          if(question) return {kind:'success',text:question}
           policy.allow(agent,'ui')
-          agent.followup(pluginNotice(buildUiCommandRequest(brief)+`\n目标 ${route(ui)}；${policy.cost}。`))
+          agent.followup(pluginNotice(buildUiCommandRequest(brief)+(supportsImages?'':'\n跳过图片阶段，不再询问图片能力。')+`\n目标 ${route(ui)}；${policy.cost}。`))
         } catch (error) {
           return { kind: 'error', text: `无法启动 UI 委派流程：${messageOf(error)}` }
         }
-        const imageWarning = supportsImages ? '' : '\n注意：当前模型未声明 Image，UI 专员只能做纯代码 UI 实现，不能读取截图；若要视觉自检，请到 Settings → Models 给该模型勾选 Image 后再运行 /ui。'
-        return { kind: 'success', text: `目标 ${route(ui)} · ${policy.cost}。已把 UI 接手请求交给 DeepSeek：它会明确工作包、授权路径和验收标准，再启动 UI 专员。UI 专员的最终答复与过程摘要会自动回到当前会话，无需你同步进度。${imageWarning}` }
+
+        return { kind: 'success', text: `目标 ${route(ui)} · ${policy.cost}。已把 UI 接手请求交给 DeepSeek：它会明确工作包、授权路径和验收标准，再启动 UI 专员。UI 专员的最终答复与过程摘要会自动回到当前会话，无需你同步进度。` }
       },
     })
     // One manual entry for the whole loop. With screenshots it reviews now and hands
@@ -600,6 +612,8 @@ export function apply(ctx, rawConfig) {
         if (typeof agent?.followup !== 'function') return { kind: 'error', text: '当前环境无法把评审请求交回 DeepSeek（缺少 agent.followup）。' }
         let prepared
         try {
+          const skip=policy.reviewChoice(agent,supportsImageInput(await resolveConfiguredModel(llm,config,signal)))
+          if(skip)return {kind:blocks.length?'error':'success',text:skip}
           prepared = await prepareReviewer(llm, config, signal)
         } catch (error) {
           return { kind: 'error', text: messageOf(error) }
@@ -677,8 +691,8 @@ export function apply(ctx, rawConfig) {
         try {
           await editor.edit(entry, (current) => ({ ...current, provider, model, reasoningEffort }))
           const effortText = reasoningEffort === '' ? 'auto（评审优先 Off；UI 专员通常沿用模型默认档，同路由时可能继承父代理当前档）' : reasoningEffort
-          const imageNote = supportsImageInput(modelInfo) ? '' : '\n提示：该模型未声明 Image。可用于纯代码 UI 委派，但不能做截图评审或视觉自检；请到 Settings → Models 勾选 Image 后使用 /visual-review。'
-          return { kind: 'success', text: `已设置 UI 实现：${provider}/${model}，评审：${ui.reviewModel?ui.reviewProvider+'/'+ui.reviewModel:provider+'/'+model}，推理档：${effortText}。下一次评审或 UI 委派生效。${imageNote}` }
+
+          return { kind: 'success', text: `已设置 UI 实现：${provider}/${model}，评审：${ui.reviewModel?ui.reviewProvider+'/'+ui.reviewModel:provider+'/'+model}，推理档：${effortText}。下一次评审或 UI 委派生效。` }
         } catch (error) {
           return { kind: 'error', text: `保存失败：${messageOf(error)}` }
         }

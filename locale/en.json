@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "UI delegation & review",
-    "description": "Choose configured DSH routes for implementation and review. Ask by default. Use /ui status to inspect targets. Project code may reach the chosen provider."
+    "description": "Use /ui settings to choose configured DSH routes for implementation and review. Ask by default. Use /ui status to inspect targets. Project code may reach the chosen provider."
   }
 }

@@ -23,3 +23,13 @@ test('manual, auto and same-route policies',()=>{
   assert.equal(gate(ctx,{...c,mode:'auto'}).authorize(a,'ui','x'),undefined)
   assert.throws(()=>gate(ctx,{...c,...a.model.current()}).check(a),/已跳过/)
 })
+test('review-first opt-in survives policy changes and expires on vision or new session',()=>{
+  const a=lead(), g=gate(ctx,c)
+  assert.match(g.reviewChoice(a,false),/yes/)
+  g.reply(a,'yes')
+  const next=gate(ctx,c)
+  assert.match(next.reviewChoice(a,false),/已跳过/)
+  assert.match(next.reviewChoice(lead(),false),/yes/)
+  assert.equal(next.manualChoice(a,'home',true),undefined)
+  assert.match(next.manualChoice(a,'home',false),/yes/)
+})

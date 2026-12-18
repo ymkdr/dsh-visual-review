@@ -249,5 +249,5 @@ test('UI route validation accepts a configured model without declared Image and 
   })
   assert.match(noImagePrompt, /未声明 Image/)
   assert.match(noImagePrompt, /不能可靠读取渲染截图/)
-  assert.match(noImagePrompt, /无法查看截图的说明/)
+  assert.match(noImagePrompt, /跳过截图、读图/)
 })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "UI 分工与视觉评审",
-    "description": "在模型菜单选择官方或中转模型。默认先建议再确认，/ui status 查看分工，/ui auto 自动委派。专员可能读取项目代码，主代理验收。"
+    "description": "输入 /ui settings 查看官方与中转模型的分工设置。默认先建议再确认，/ui status 查看分工，/ui auto 自动委派。专员可能读取项目代码，主代理验收。"
   }
 }
