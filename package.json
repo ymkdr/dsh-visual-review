@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-visual-review",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Manual /visual-review entry plus the on-demand visual_review tool: bounded critique from a configured vision model for DeepSeek to apply.",
+  "description": "UI work delegation and optional visual critique: a separate vision model owns UI implementation in an isolated worktree while DeepSeek leads, reviews, and merges.",
   "type": "module",
   "exports": {
     ".": "./index.js",

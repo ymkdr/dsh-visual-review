@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply } from '../index.js'
@@ -12,6 +13,11 @@ function fakeLlm(state) {
   return {
     listProviders() { return [{ id: 'mock-vision', name: 'Mock vision' }] },
     async listModels() { return [{ provider: 'mock-vision', id: 'eye', name: 'Eye', inputModalities: ['text', 'image'] }] },
+    async resolveModelInfo(provider, model) {
+      state.resolve += 1
+      if (provider !== 'mock-vision' || model === 'missing') throw new Error('UNKNOWN_MODEL')
+      return { provider, id: model, name: model, inputModalities: state.modalities ?? ['text', 'image'], reasoning: { efforts: [{ id: 'off' }, { id: 'low' }] } }
+    },
     async prepareCall(options, _signal, configure) {
       state.prepare += 1
       if (options.provider !== 'mock-vision' || options.model === 'missing') throw new Error('UNKNOWN_MODEL')
@@ -34,7 +40,10 @@ function fakeLlm(state) {
 }
 
 function harness(config = {}) {
-  const state = { prepare: 0, stream: 0, options: null, savedImages: null, edits: [], followups: [], replyText: null }
+  const state = {
+    prepare: 0, stream: 0, resolve: 0, modalities: null, options: null, savedImages: null, edits: [], followups: [], replyText: null,
+    projectDir: process.cwd(), activationSpec: null, childResult: null, childReject: null, sessionEvents: [],
+  }
   const registeredTools = []
   const registeredCommands = []
   const disposers = []
@@ -48,8 +57,25 @@ function harness(config = {}) {
   }
   const editor = {
     async edit(entry, change) {
-      const next = change({ provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3 }, {})
+      const next = change({ provider: '', model: '', maxOutputTokens: 900, maxImages: 3, maxFindings: 3, reasoningEffort: '' }, {})
       state.edits.push({ entry, next })
+    },
+  }
+  const subagents = {
+    async startActivation(spec) {
+      state.activationSpec = spec
+      const result = new Promise((resolve, reject) => { state.childResult = resolve; state.childReject = reject })
+      return { name: spec.name, childId: 'child-session-1', messageId: 'message-1', result, dispose: async () => {} }
+    },
+  }
+  const workingDirectory = {
+    get(_session) { return state.projectDir },
+    host(_session) { return undefined },
+  }
+  const sessionQuery = {
+    async readSession(id) {
+      if (id !== 'child-session-1') throw new Error('unknown child session')
+      return { events: state.sessionEvents }
     },
   }
   const ctx = {
@@ -61,38 +87,94 @@ function harness(config = {}) {
       if (name === 'llm') return llm
       if (name === 'attachments') return attachments
       if (name === 'configEditor') return editor
+      if (name === 'subagents') return subagents
+      if (name === 'workingDirectory') return workingDirectory
+      if (name === 'sessionQuery') return sessionQuery
       return undefined
     },
   }
-  const agent = { followup(message) { state.followups.push(message) } }
+  const agent = {
+    followup(message) { state.followups.push(message) },
+    session: { id: 'parent-session-1' },
+  }
   apply(ctx, config)
   return { state, tools: registeredTools, commands: registeredCommands, disposers, agent }
 }
 
-test('registers the plain tool, the manual /visual-review command, and the model setup command', () => {
+function byName(items, name) {
+  const found = items.find((item) => item.name === name)
+  if (found === undefined) throw new Error(`missing ${name}`)
+  return found
+}
+
+function runGit(cwd, args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+}
+
+function makeGitProject() {
+  const base = mkdtempSync(join(tmpdir(), 'visual-review-test-'))
+  const repo = join(base, 'project')
+  mkdirSync(join(repo, 'src'), { recursive: true })
+  mkdirSync(join(repo, 'server'), { recursive: true })
+  runGit(repo, ['init', '-b', 'main'])
+  runGit(repo, ['config', 'user.email', 'visual-review-test@example.invalid'])
+  runGit(repo, ['config', 'user.name', 'Visual Review Test'])
+  writeFileSync(join(repo, 'README.md'), '# Test project\n')
+  writeFileSync(join(repo, 'src', 'App.tsx'), 'export const App = () => null\n')
+  writeFileSync(join(repo, 'server', 'permissions.ts'), 'export const permissions = []\n')
+  writeFileSync(join(repo, '.gitignore'), 'ignored.tmp\nnode_modules/\n')
+  runGit(repo, ['add', '.'])
+  runGit(repo, ['commit', '-m', 'initial'])
+  return { base, repo }
+}
+
+async function waitForDelegation(statusTool, name, predicate) {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    const parsed = JSON.parse(await statusTool.execute({ name }, { signal: new AbortController().signal }))
+    if (predicate(parsed.delegation)) return parsed
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('timed out waiting for delegation status')
+}
+
+
+test('registers review tools and UI delegation tool/command entry points', () => {
   const { tools, commands, disposers } = harness({})
-  assert.equal(tools.length, 1)
-  assert.equal(tools[0].name, 'visual_review')
-  assert.equal(tools[0].host, 'independent')
-  assert.equal(tools[0].parameters.required.length, 2)
-  assert.deepEqual(tools[0].parameters.properties.images.items, { type: 'string' })
-  assert.equal(tools[0].output.schema.type, 'string')
-  assert.equal(typeof tools[0].execute, 'function')
-  assert.equal(typeof tools[0].output.render, 'function')
-  assert.equal(tools[0].guidance, undefined)
-  assert.equal(commands.length, 2)
-  assert.deepEqual(commands.map((command) => command.name).sort(), ['visual-review', 'visual-review-model'])
-  const manual = commands.find((command) => command.name === 'visual-review')
+  assert.equal(tools.length, 3)
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['ui_delegate', 'ui_delegate_status', 'visual_review'])
+  const visual = byName(tools, 'visual_review')
+  assert.equal(visual.host, 'independent')
+  assert.equal(visual.parameters.required.length, 2)
+  assert.deepEqual(visual.parameters.properties.images.items, { type: 'string' })
+  assert.equal(visual.output.schema.type, 'string')
+  assert.equal(typeof visual.execute, 'function')
+  assert.equal(typeof visual.output.render, 'function')
+  assert.equal(visual.guidance, undefined)
+  assert.match(visual.description, /ui_delegate/)
+  const delegate = byName(tools, 'ui_delegate')
+  assert.equal(delegate.host, 'independent')
+  assert.deepEqual(delegate.parameters.required, ['task', 'allowedPaths'])
+  assert.deepEqual(delegate.parameters.properties.allowedPaths.items, { type: 'string' })
+  assert.equal(typeof delegate.execute, 'function')
+  const status = byName(tools, 'ui_delegate_status')
+  assert.equal(status.parameters.required, undefined)
+  assert.equal(typeof status.execute, 'function')
+  assert.equal(commands.length, 3)
+  assert.deepEqual(commands.map((command) => command.name).sort(), ['ui', 'visual-review', 'visual-review-model'])
+  const manual = byName(commands, 'visual-review')
   assert.equal(manual.input.attachments, true)
   assert.match(manual.description, /DeepSeek/)
+  const ui = byName(commands, 'ui')
+  assert.match(ui.description, /UI 专员/)
+  assert.match(ui.input.hint, /UI/)
   assert.equal(disposers.length, 1)
 })
 
 test('unconfigured tool rejects before calling any model or saving images', async () => {
   const { state, tools } = harness({})
   await assert.rejects(
-    tools[0].execute({ brief: '测试', images: ['C:/x.png'] }, { signal: new AbortController().signal }),
-    /尚未配置视觉评审模型/,
+    byName(tools, 'visual_review').execute({ brief: '测试', images: ['C:/x.png'] }, { signal: new AbortController().signal }),
+    /尚未配置视觉\/UI 共用模型/,
   )
   assert.equal(state.prepare, 0)
   assert.equal(state.stream, 0)
@@ -106,7 +188,7 @@ test('valid configured call reads a PNG, calls once, and projects a log-only man
     writeFileSync(file, PNG)
     const { state, tools } = harness({ provider: 'mock-vision', model: 'eye' })
     const args = { brief: '安静但清晰的产品首页。', images: [file] }
-    const result = await tools[0].execute(args, { signal: new AbortController().signal })
+    const result = await byName(tools, 'visual_review').execute(args, { signal: new AbortController().signal })
     assert.equal(state.prepare, 1)
     assert.equal(state.stream, 1)
     assert.equal(state.savedImages.length, 1)
@@ -117,10 +199,10 @@ test('valid configured call reads a PNG, calls once, and projects a log-only man
     assert.equal(value.reasoningEffort, 'off')
     assert.equal(state.options.reasoningEffort, 'off')
     assert.equal(state.options.messages.length, 1)
-    const meta = tools[0].output.presentationMeta(args, result)
+    const meta = byName(tools, 'visual_review').output.presentationMeta(args, result)
     assert.equal(meta.reviewer.provider, 'mock-vision')
     assert.equal(meta.messages[0].content.find((block) => block.type === 'image').attachment.attachmentId, 'sha256:0')
-    assert.equal(tools[0].output.presentationMeta(args, 'other'), null)
+    assert.equal(byName(tools, 'visual_review').output.presentationMeta(args, 'other'), null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -132,7 +214,7 @@ test('non-image bytes are rejected after route preflight but before any model st
     const file = join(dir, 'screen.png')
     writeFileSync(file, 'not an image')
     const { state, tools } = harness({ provider: 'mock-vision', model: 'eye' })
-    await assert.rejects(tools[0].execute({ brief: '测试', images: [file] }, { signal: new AbortController().signal }), /不是受支持的 PNG/)
+    await assert.rejects(byName(tools, 'visual_review').execute({ brief: '测试', images: [file] }, { signal: new AbortController().signal }), /不是受支持的 PNG/)
     assert.equal(state.stream, 0)
     assert.equal(state.savedImages, null)
   } finally {
@@ -148,7 +230,7 @@ test('command views candidates, preflights, and persists route plus optional eff
   assert.equal(info.kind, 'success')
   assert.match(info.text, /未配置/)
   assert.match(info.text, /推理档/)
-  assert.match(info.text, /\/visual-review-model mock-vision eye/) 
+  assert.match(info.text, /\/visual-review-model mock-vision eye/)
   const bad = await command.handler({ rawInput: 'only-provider', signal })
   assert.equal(bad.kind, 'error')
   const ok = await command.handler({ rawInput: ' mock-vision eye ', signal })
@@ -224,7 +306,7 @@ test('manual command rejects missing reviewer, unsupported files, and too many i
   const manualUnconfigured = unconfigured.commands.find((item) => item.name === 'visual-review')
   const missing = await manualUnconfigured.handler({ agent: unconfigured.agent, rawInput: '', attachments: [], signal: new AbortController().signal })
   assert.equal(missing.kind, 'error')
-  assert.match(missing.text, /尚未配置视觉评审模型/)
+  assert.match(missing.text, /尚未配置视觉\/UI 共用模型/)
   assert.equal(unconfigured.state.stream, 0)
   assert.equal(unconfigured.state.followups.length, 0)
 
@@ -239,4 +321,254 @@ test('manual command rejects missing reviewer, unsupported files, and too many i
   assert.match(tooMany.text, /maxImages=3/)
   assert.equal(configured.state.stream, 0)
   assert.equal(configured.state.followups.length, 0)
+})
+
+test('manual /ui asks DeepSeek to create the scope and start ui_delegate when the shared model is ready', async () => {
+  const unconfigured = harness({})
+  const uiUnconfigured = byName(unconfigured.commands, 'ui')
+  const blocked = await uiUnconfigured.handler({ agent: unconfigured.agent, rawInput: '把首页做得更高级', signal: new AbortController().signal })
+  assert.equal(blocked.kind, 'error')
+  assert.match(blocked.text, /尚未配置视觉\/UI 共用模型/)
+  assert.equal(unconfigured.state.followups.length, 0)
+  assert.equal(unconfigured.state.stream, 0)
+
+  const { state, commands, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+  const ui = byName(commands, 'ui')
+  const result = await ui.handler({ agent, rawInput: '把首页做得更克制、有层次，但不要改接口。', signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /无需你同步进度/)
+  assert.equal(state.stream, 0)
+  assert.equal(state.followups.length, 1)
+  const message = state.followups[0]
+  assert.equal(message.source.kind, 'visual-review')
+  assert.equal(message.role, 'user')
+  const text = message.content[0].text
+  assert.match(text, /用户通过 \/ui 请求让 UI 专员接手/)
+  assert.match(text, /把首页做得更克制、有层次，但不要改接口。/)
+  assert.match(text, /ui_delegate/)
+  assert.match(text, /allowedPaths/)
+  assert.match(text, /插件会在 UI 专员结束或异常时自动送回一条完成报告/)
+  assert.match(text, /不要自己重做已委派的 UI/)
+
+  const noImage = harness({ provider: 'mock-vision', model: 'eye' })
+  noImage.state.modalities = ['text']
+  const warning = await byName(noImage.commands, 'ui').handler({ agent: noImage.agent, rawInput: '先做纯代码 UI 改进', signal: new AbortController().signal })
+  assert.equal(warning.kind, 'success')
+  assert.match(warning.text, /未声明 Image/)
+  assert.match(warning.text, /只能做纯代码 UI 实现/)
+  assert.equal(noImage.state.followups.length, 1)
+})
+
+test('ui_delegate creates an isolated worktree, hands the separate model a caller-delivered subagent, and auto-sends one audited report', async () => {
+  const project = makeGitProject()
+  let worktreePath
+  try {
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'eye', reasoningEffort: 'low' })
+    state.projectDir = project.repo
+    const delegate = byName(tools, 'ui_delegate')
+    const status = byName(tools, 'ui_delegate_status')
+    const result = JSON.parse(await delegate.execute({
+      task: '把应用主界面做成克制的深色工作台，保证原有路由和数据契约不变；完成后提交并报告验证。',
+      allowedPaths: ['src/App.tsx', 'src/styles', 'src/moved.ts'],
+    }, { agent, signal: new AbortController().signal }))
+    worktreePath = result.worktreePath
+    assert.equal(result.status, 'running')
+    assert.match(result.name, /^ui-[0-9a-f]{8}$/)
+    assert.equal(result.allowedPaths.length, 3)
+    assert.match(result.notice, /不要让用户同步进度/)
+    assert.match(result.notice, /ui_delegate_status/)
+    assert.equal(result.worktreePath, state.activationSpec.cwd)
+    assert.equal(state.activationSpec.provider, 'spawn')
+    assert.equal(state.activationSpec.delivery, 'caller')
+    assert.equal(state.activationSpec.parent, agent)
+    assert.equal(state.activationSpec.maxDepth, 1)
+    assert.deepEqual(state.activationSpec.agentOptions, { provider: 'mock-vision', model: 'eye', reasoningEffort: 'low' })
+    const prompt = state.activationSpec.prompt[0].text
+    assert.match(prompt, /UI 实现专员/)
+    assert.match(prompt, /src\/App\.tsx/)
+    assert.match(prompt, /src\/styles/)
+    assert.match(prompt, /不得修改/)
+    assert.match(prompt, /不要推送/)
+    assert.match(prompt, /最终报告/)
+    assert.equal(state.stream, 0)
+    assert.equal(state.savedImages, null)
+
+    const running = JSON.parse(await status.execute({ name: result.name }, {}))
+    assert.equal(running.delegation.state, 'running')
+    assert.match(running.note, /结束或异常后会自动发送一条完成报告/)
+    assert.match(running.note, /process 是 steps\/工具\/用量等真实摘要/)
+
+    // Simulate the specialist editing allowed UI code, staging a rename from an out-of-scope
+    // source file, touching another out-of-scope file, and creating an ignored file.
+    runGit(worktreePath, ['mv', 'server/permissions.ts', 'src/moved.ts'])
+    writeFileSync(join(worktreePath, 'src', 'App.tsx'), 'export const App = () => <main>new</main>\n')
+    writeFileSync(join(worktreePath, 'README.md'), '# changed by specialist\n')
+    writeFileSync(join(worktreePath, 'ignored.tmp'), 'secret-like ignored artifact\n')
+    assert.equal(readFileSync(join(project.repo, 'src', 'App.tsx'), 'utf8'), 'export const App = () => null\n')
+    // Simulate the lead editing the main checkout during the delegation.
+    writeFileSync(join(project.repo, 'src', 'App.tsx'), '// parent-side change\nexport const App = () => null\n')
+    state.sessionEvents = [
+      { type: 'step/start', data: { turn: 1, step: 1 } },
+      { type: 'assistant/message', data: { usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 } } },
+      { type: 'tool/call', data: { name: 'run_code' } },
+      { type: 'tool/ptc-dispatch', data: { name: 'read', isError: false } },
+      { type: 'tool/ptc-dispatch', data: { name: 'edit', isError: false } },
+      { type: 'tool/ptc-dispatch', data: { name: 'read', isError: true } },
+      { type: 'tool/result', data: { message: { isError: true }, error: { name: 'ReadError', code: 'EIO' } } },
+      { type: 'assistant/message', data: { usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } } },
+    ]
+
+    state.childResult({ stopReason: 'completed', output: [{ type: 'text', text: '已完成主界面；截图与验证见报告。' }] })
+    const finished = await waitForDelegation(status, result.name, (item) => item.state === 'completed' && item.process?.toolCalls === 4)
+    assert.equal(finished.delegation.stopReason, 'completed')
+    assert.equal(finished.delegation.finalReport, '已完成主界面；截图与验证见报告。')
+    assert.deepEqual(finished.delegation.changedFiles, ['README.md', 'server/permissions.ts', 'src/App.tsx', 'src/moved.ts'])
+    assert.deepEqual(finished.delegation.outOfScopeFiles, ['README.md', 'server/permissions.ts'])
+    assert.deepEqual(finished.delegation.ignoredEntries, ['ignored.tmp'])
+    assert.equal(finished.delegation.dirty, true)
+    assert.ok(finished.delegation.mainWorkspace.dirty)
+    assert.equal(finished.delegation.mainWorkspace.headChanged, false)
+    assert.ok(finished.delegation.mainWorkspace.changes.some((line) => line.includes('src/App.tsx')))
+    assert.equal(finished.delegation.process.steps, 1)
+    assert.equal(finished.delegation.process.assistantMessages, 2)
+    assert.equal(finished.delegation.process.rootToolCalls, 1)
+    assert.equal(finished.delegation.process.nestedToolCalls, 3)
+    assert.equal(finished.delegation.process.toolCalls, 4)
+    assert.equal(finished.delegation.process.toolFailures, 2)
+    assert.deepEqual(finished.delegation.process.tools, [{ name: 'read', count: 2 }, { name: 'edit', count: 1 }, { name: 'run_code', count: 1 }])
+    assert.deepEqual(finished.delegation.process.usage, { inputTokens: 25, outputTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 37 })
+    for (let i = 0; i < 30 && state.followups.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(state.followups.length, 1)
+    const report = state.followups[0]
+    assert.equal(report.source.kind, 'visual-review')
+    assert.equal(report.role, 'user')
+    const notice = report.content[0].text
+    assert.match(notice, /UI 委派完成/)
+    assert.match(notice, /子代理最终答复（自述/)
+    assert.match(notice, /已完成主界面；截图与验证见报告。/)
+    assert.match(notice, /实际过程摘要（从子代理会话日志读取）/)
+    assert.match(notice, /toolCalls=4（root 1 \+ nested 3）/)
+    assert.match(notice, /toolFailures=2/)
+    assert.match(notice, /outOfScopeFiles=README\.md, server\/permissions\.ts/)
+    assert.match(notice, /ignoredEntries（仅披露，不参与 outOfScopeFiles）：ignored\.tmp/)
+    assert.match(notice, /总?tokens.*37/)
+    assert.match(notice, /主工作区在委派期间发生变化/)
+    assert.match(notice, /src\/App\.tsx/)
+    assert.match(notice, /插件无法归因/)
+    assert.match(notice, /allowedPaths 之外的改动/)
+    assert.equal(finished.delegation.notified, true)
+    assert.equal(finished.delegation.notifyError, null)
+  } finally {
+    if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
+    rmSync(project.base, { recursive: true, force: true })
+  }
+})
+
+test('a rejected specialist run still audits both workspaces and auto-sends an error report', async () => {
+  const project = makeGitProject()
+  let worktreePath
+  try {
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+    state.projectDir = project.repo
+    const delegate = byName(tools, 'ui_delegate')
+    const status = byName(tools, 'ui_delegate_status')
+    const result = JSON.parse(await delegate.execute({ task: '做一版新 UI；失败也要留下审计。', allowedPaths: ['src/App.tsx'] }, { agent, signal: new AbortController().signal }))
+    worktreePath = result.worktreePath
+    writeFileSync(join(worktreePath, 'src', 'App.tsx'), 'export const App = () => "partial"\n')
+    writeFileSync(join(project.repo, 'README.md'), '# parent side edit during failed run\n')
+    state.sessionEvents = [
+      { type: 'step/start', data: { turn: 1, step: 1 } },
+      { type: 'tool/call', data: { name: 'write' } },
+      { type: 'assistant/message', data: { usage: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } } },
+    ]
+    state.childReject(new Error('transport exploded during teardown'))
+    const failed = await waitForDelegation(status, result.name, (item) => item.state === 'error' && item.notified === true && item.changedFiles.length === 1)
+    assert.equal(failed.delegation.stopReason, 'error')
+    assert.match(failed.delegation.diagnostic, /transport exploded during teardown/)
+    assert.deepEqual(failed.delegation.changedFiles, ['src/App.tsx'])
+    assert.equal(failed.delegation.mainWorkspace.dirty, true)
+    assert.equal(failed.delegation.process.toolCalls, 1)
+    assert.equal(failed.delegation.notified, true)
+    assert.equal(state.followups.length, 1)
+    const notice = state.followups[0].content[0].text
+    assert.match(notice, /UI 委派结束（error）/)
+    assert.match(notice, /transport exploded during teardown/)
+    assert.match(notice, /changedFiles=src\/App\.tsx/)
+    assert.match(notice, /实际过程摘要（从子代理会话日志读取）/)
+    assert.match(notice, /主工作区在委派期间发生变化/)
+  } finally {
+    if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
+    rmSync(project.base, { recursive: true, force: true })
+  }
+})
+
+test('ui_delegate rejects invalid input, unconfigured models, dirty repositories, and missing delegation names without starting a child', async () => {
+  const cleanProject = makeGitProject()
+  try {
+    const unconfigured = harness({})
+    unconfigured.state.projectDir = cleanProject.repo
+    await assert.rejects(byName(unconfigured.tools, 'ui_delegate').execute({ task: '做 UI', allowedPaths: ['src'] }, { agent: unconfigured.agent, signal: new AbortController().signal }), /尚未配置视觉\/UI 共用模型/)
+    assert.equal(unconfigured.state.activationSpec, null)
+
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+    state.projectDir = cleanProject.repo
+    const delegate = byName(tools, 'ui_delegate')
+    await assert.rejects(delegate.execute({ task: '', allowedPaths: ['src'] }, { agent, signal: new AbortController().signal }), /task 不能为空/)
+    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['../server'] }, { agent, signal: new AbortController().signal }), /allowedPaths 无效/)
+    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['src/*.tsx'] }, { agent, signal: new AbortController().signal }), /通配符/)
+    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['.'] }, { agent, signal: new AbortController().signal }), /不能是整个仓库/)
+    assert.equal(state.activationSpec, null)
+
+    writeFileSync(join(cleanProject.repo, 'README.md'), '# uncommitted\n')
+    await assert.rejects(delegate.execute({ task: '做 UI', allowedPaths: ['src'] }, { agent, signal: new AbortController().signal }), /工作区不干净/)
+    assert.equal(state.activationSpec, null)
+
+    const status = byName(tools, 'ui_delegate_status')
+    await assert.rejects(status.execute({ name: 'ui-does-not-exist' }, {}), /没有名为 ui-does-not-exist 的 UI 委派记录/)
+  } finally {
+    rmSync(cleanProject.base, { recursive: true, force: true })
+  }
+})
+
+test('config command accepts a custom-style model without declared Image and reports the limitation', async () => {
+  const { state, commands } = harness({})
+  state.modalities = ['text']
+  const command = byName(commands, 'visual-review-model')
+  const result = await command.handler({ rawInput: 'mock-vision code-only-model', signal: new AbortController().signal })
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /已设置共用模型/)
+  assert.match(result.text, /未声明 Image/)
+  assert.match(result.text, /纯代码 UI 委派/)
+  assert.equal(state.edits[0].next.provider, 'mock-vision')
+  assert.equal(state.edits[0].next.model, 'code-only-model')
+  assert.equal(state.stream, 0)
+})
+
+test('ui_delegate still starts a code-focused specialist when the relay route lacks Image, with an explicit warning', async () => {
+  const project = makeGitProject()
+  let worktreePath
+  try {
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'code-only-model' })
+    state.modalities = ['text']
+    state.projectDir = project.repo
+    const delegate = byName(tools, 'ui_delegate')
+    const status = byName(tools, 'ui_delegate_status')
+    const result = JSON.parse(await delegate.execute({ task: '仅用代码重构设置页组件；如无法看图请如实说明。', allowedPaths: ['src/App.tsx'] }, { agent, signal: new AbortController().signal }))
+    worktreePath = result.worktreePath
+    assert.equal(result.status, 'running')
+    assert.equal(result.imageInput, false)
+    assert.match(result.notice, /未声明 Image/)
+    assert.match(result.notice, /只能做纯代码实现/)
+    assert.match(state.activationSpec.prompt[0].text, /当前路由未声明 Image/)
+    assert.match(state.activationSpec.prompt[0].text, /不能可靠读取渲染截图/)
+    assert.match(state.activationSpec.prompt[0].text, /无法查看截图的说明/)
+    assert.equal(state.stream, 0)
+    state.childResult({ stopReason: 'completed', output: [{ type: 'text', text: '完成代码级 UI 改造，未能读截图。' }] })
+    const finished = await waitForDelegation(status, result.name, (item) => item.state === 'completed')
+    assert.equal(finished.delegation.dirty, false)
+    assert.deepEqual(finished.delegation.changedFiles, [])
+  } finally {
+    if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
+    rmSync(project.base, { recursive: true, force: true })
+  }
 })

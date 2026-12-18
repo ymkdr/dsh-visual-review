@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "视觉评审",
-    "description": "提供更简单的手动入口 `/visual-review`：在输入框附最多 maxImages 张真实界面截图（默认 1–3 张、最多 3 张）可立即评审并把结果自动交给 DeepSeek；不附截图则由 DeepSeek 自行准备截图并调用 visual_review。DeepSeek 在前端界面完成后也可主动按需调用 visual_review。评审复用已配置且支持图像输入的 DSH 模型和凭据；每次只做一次无状态调用，返回少量最小建议，DeepSeek 仍是项目负责人并决定采纳或拒绝。用 /visual-review-model 设置模型；没有自动定时调用或系统提示注入。截图和委托会发送到该模型提供商。关闭插件即可移除工具和命令。"
+    "title": "视觉评审与 UI 委派",
+    "description": "让已配置的视觉模型真正接手前端 UI 实现，同时由 DeepSeek 继续掌控项目。用 /ui 或由 DeepSeek 调用 ui_delegate，在独立 Git worktree 中启动 UI 专员：它被要求只在授权 UI 路径内修改，并在模型支持时渲染截图、自检后提交答复。结束时（包括异常）插件自动向 DeepSeek 发送一条完成报告：含子代理最终答复、从会话日志读取的真实步骤/工具/用量摘要、Git 实际改动与范围外/主仓库变化，不需要用户同步进度。注意这是指令约束加事后审计，不是强制沙箱，ignored 文件和主仓库变化不能完全归因。DeepSeek 负责工作包、接口约束、审查 diff 和最终合并。UI 专员是完整多轮子代理，适合较大 UI 工作；保留 /visual-review 单次只读评审作为轻量选项。复用 DSH Settings → Models 中的模型和凭据；需支持 tools。建议勾选 Image 以获得截图自检和评审：未声明 Image 时仍可保存并用于纯代码 UI 委派，但插件会警告无法读取截图，visual_review 也会拒绝。截图和简报会发送到该模型提供商。关闭插件即可移除工具和命令。"
   }
 }

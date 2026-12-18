@@ -4,7 +4,11 @@ import {
   DEFAULT_REVIEW_BRIEF,
   buildManualCaptureRequest,
   buildManualReviewHandoff,
+  buildUiCommandRequest,
+  buildUiSpecialistPrompt,
   discoverReviewerCandidates,
+  resolveConfiguredModel,
+  supportsImageInput,
   callReviewer,
   normalizeConfig,
   parseReviewText,
@@ -29,6 +33,9 @@ function fakeLlm({ text = VALID, modalities = ['text', 'image'], finish = { kind
         { provider, id: 'text-only', name: 'Text only', inputModalities: ['text'] },
         { provider, id: 'eye', name: 'Eye', inputModalities: ['text', 'image'] },
       ]
+    },
+    async resolveModelInfo(provider, id) {
+      return { provider, id, name: id, inputModalities: modalities, reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }] } }
     },
     async prepareCall(options, _signal, configure) {
       state.prepare += 1
@@ -67,12 +74,14 @@ test('normalizes defaults and rejects invalid numeric budgets', () => {
 
 test('finds only configured image-capable candidates', async () => {
   const { llm } = fakeLlm()
-  assert.deepEqual(await discoverReviewerCandidates(llm), { candidates: [{ provider: 'mock-vision', model: 'eye' }], total: 1, failedProviders: [] })
+  assert.deepEqual(await discoverReviewerCandidates(llm), { candidates: [{ provider: 'mock-vision', model: 'eye' }], total: 1, withoutDeclaredImage: [{ provider: 'mock-vision', model: 'text-only' }], withoutDeclaredImageTotal: 1, failedProviders: [] })
   const limited = await discoverReviewerCandidates(llm, { limit: 0 })
   assert.equal(limited.candidates.length, 0)
   assert.equal(limited.total, 1)
+  assert.equal(limited.withoutDeclaredImage.length, 0)
+  assert.equal(limited.withoutDeclaredImageTotal, 1)
   const failing = { listProviders: () => [{ id: 'broken' }], listModels: async () => { throw new Error('no credentials') } }
-  assert.deepEqual(await discoverReviewerCandidates(failing), { candidates: [], total: 0, failedProviders: ['broken'] })
+  assert.deepEqual(await discoverReviewerCandidates(failing), { candidates: [], total: 0, withoutDeclaredImage: [], withoutDeclaredImageTotal: 0, failedProviders: ['broken'] })
 })
 
 test('sniffs supported image signatures and ignores other bytes', () => {
@@ -165,7 +174,7 @@ test('returns unstructured fallback and marks max-token truncation without anoth
 
 test('validates configuration and budgets before calling the provider', async () => {
   const { llm, state } = fakeLlm()
-  await assert.rejects(callReviewer({ llm, config: normalizeConfig(), brief: 'brief', images: [IMAGE] }), /尚未配置视觉评审模型/)
+  await assert.rejects(callReviewer({ llm, config: normalizeConfig(), brief: 'brief', images: [IMAGE] }), /尚未配置视觉\/UI 共用模型/)
   await assert.rejects(callReviewer({ llm, config: normalizeConfig({ provider: 'mock-vision', model: 'eye', maxImages: 1 }), brief: 'brief', images: [IMAGE, IMAGE] }), /maxImages=1/)
   await assert.rejects(callReviewer({ llm, config: normalizeConfig({ provider: 'mock-vision', model: 'eye' }), brief: 'x'.repeat(2501), images: [IMAGE] }), /brief 过长/)
   assert.equal(state.prepare, 0)
@@ -191,4 +200,54 @@ test('manual handoff instructions preserve the brief and DeepSeek ownership', ()
   assert.match(withImages, /不要自动再调用视觉评审/)
   assert.match(withImages, /\{"review"/)
   assert.ok(DEFAULT_REVIEW_BRIEF.length > 20 && DEFAULT_REVIEW_BRIEF.length < 200)
+})
+
+test('UI delegation prompts assign UI ownership, limit scope, and require process evidence', () => {
+  const request = buildUiCommandRequest('把控制台首页做安静、有层次，不要改接口。')
+  assert.match(request, /用户通过 \/ui 请求让 UI 专员接手/)
+  assert.match(request, /把控制台首页做安静、有层次，不要改接口。/)
+  assert.match(request, /ui_delegate/)
+  assert.match(request, /allowedPaths/)
+  assert.match(request, /不要把后端、API、数据模型、依赖清单或业务逻辑授权/)
+  assert.match(request, /用户不需要传话或同步/)
+  assert.match(request, /ui_delegate_status/)
+  assert.match(request, /不要自己重做已委派的 UI/)
+  const prompt = buildUiSpecialistPrompt({
+    task: '重做控制台首页：深色、克制、有秩序。',
+    allowedPaths: ['src/App.tsx', 'src/styles'],
+    repoRoot: 'C:/project',
+    worktreePath: 'C:/worktrees/ui-12345678',
+    branch: 'ui/12345678',
+    baseCommit: '0123456789abcdef0123456789abcdef01234567',
+  })
+  assert.match(prompt, /不是只提意见的评审/)
+  assert.match(prompt, /项目负责人 DeepSeek 保留/)
+  assert.match(prompt, /src\/App\.tsx/)
+  assert.match(prompt, /src\/styles/)
+  assert.match(prompt, /其他所有文件.*不得修改/)
+  assert.match(prompt, /C:\/worktrees\/ui-12345678/)
+  assert.match(prompt, /ui\/12345678/)
+  assert.match(prompt, /不要切换分支、不要推送、不要修改主工作区/)
+  assert.match(prompt, /不要调用 ui_delegate 再派生/)
+  assert.match(prompt, /实际运行相关构建\/测试/)
+  assert.match(prompt, /截图保存路径/)
+  assert.match(prompt, /commit hash/)
+  assert.match(prompt, /DeepSeek 会收到这段最终答复/)
+  assert.match(prompt, /未解决问题、风险/)
+})
+
+test('UI route validation accepts a configured model without declared Image and reports limited visual capability', async () => {
+  const { llm, state } = fakeLlm({ modalities: ['text'] })
+  const config = normalizeConfig({ provider: 'mock-vision', model: 'eye' })
+  const info = await resolveConfiguredModel(llm, config, new AbortController().signal)
+  assert.deepEqual(info.inputModalities, ['text'])
+  assert.equal(supportsImageInput(info), false)
+  assert.equal(state.stream, 0)
+  await assert.rejects(resolveConfiguredModel(llm, normalizeConfig(), new AbortController().signal), /尚未配置视觉\/UI 共用模型/)
+  const noImagePrompt = buildUiSpecialistPrompt({
+    task: '仅用代码改进设置页布局，报告限制。', allowedPaths: ['src/settings'], repoRoot: 'C:/project', worktreePath: 'C:/worktrees/ui-12345678', branch: 'ui/12345678', baseCommit: '0123456789abcdef0123456789abcdef01234567', supportsImages: false,
+  })
+  assert.match(noImagePrompt, /未声明 Image/)
+  assert.match(noImagePrompt, /不能可靠读取渲染截图/)
+  assert.match(noImagePrompt, /无法查看截图的说明/)
 })
