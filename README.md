@@ -1,6 +1,8 @@
-# UI 分工与视觉评审 · 0.5.3
+# UI 分工与视觉评审 · 0.5.4
 
 在 DSH 设置 → 模型中接入官方或自定义 API，使用实际的 Provider ID 和 Model ID。插件复用 DSH 的凭据，不推测中转站背后的真实模型或价格。主模型由当前会话决定，想让 DeepSeek 负责就先选 DeepSeek。
+
+分工原则：UI 主体实现属于 UI 专员；DeepSeek 负责定工作包、验收与整合，不应在失败后自行重写 UI。委派若以 aborted/error、预算耗尽、越界或 changedFiles 为空结束，不算完成：主代理先向用户报告并等用户决定提高预算重试或拆分任务。只有用户明确要求接手，主代理才可直接编写 UI。
 
 输入 `/ui settings` 查看分工和配置方法，用 `/visual-review-model` 查看候选。`/visual-review-model 提供商 模型` 选择实现模型。`/ui review 提供商 模型` 单设支持图像的评审模型，`/ui review inherit` 恢复跟随。`/ui status` 显示主模型、两个目标、模式和预算。设置对当前 profile 全部会话生效。
 

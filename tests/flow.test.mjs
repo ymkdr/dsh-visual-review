@@ -6,6 +6,7 @@ const run=(flow,model='text',review='image')=>plan({resolveModelInfo:async(p,m)=
 test('smart routes by capability and avoids paying twice',async()=>{
   assert.equal((await run('smart','image2')).external,false)
   assert.match(instructions(await run('smart')),/visual_review/)
+  assert.match(instructions(await run('smart')),/重新委派/)
   assert.equal((await run('smart','main')).local,true)
 })
 test('explicit strategies respect role selection and fail closed',async()=>{

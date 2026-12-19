@@ -224,7 +224,12 @@ function buildDelegationNotice(record) {
     else lines.push('主工作区检查：相对基线 HEAD 未变，无未提交条目。')
   } else if (record.mainAuditError) lines.push(`主工作区变化检查失败：${record.mainAuditError}`)
   if (record.outOfScopeFiles?.length) lines.push(`⚠ 隔离 worktree 中发现 ${record.outOfScopeFiles.length} 个 allowedPaths 之外的改动，不要先合并；请审查原因后决定保留或丢弃。`)
-  lines.push('你仍是项目负责人：请依据实际 diff、测试和以上审计结果验收，再决定合并、返工或自己修正；不要只凭自述直接合并。')
+  const hasDeliverable = record.state === 'completed' && !record.budgetReason && !record.changeCheckError && !record.outOfScopeFiles?.length && (record.changedFiles?.length ?? 0) > 0
+  if (!hasDeliverable) {
+    lines.push('⚠ 本次 UI 委派没有形成可验收的完整交付，不能当作“UI 已由专员完成”。除非用户明确要求你接手，不要自行设计或编写 UI 来替代专员。请先向用户报告失败状态、实际改动数量和已消耗用量，并请用户决定：提高预算后重新委派，或拆分任务后再委派。不要擅自把这次记作成功。')
+  } else {
+    lines.push('你仍是项目负责人：请依据实际 diff、测试和以上审计结果验收；确认符合工作包后合并并运行最终测试。细微的整合修复可以做；实质性的 UI 改造仍应由 UI 专员负责，先重新委派，不要自行重写设计方案。')
+  }
   return lines.join('\n')
 }
 
@@ -280,7 +285,7 @@ export function apply(ctx, rawConfig) {
     return sessions.get(id)
   }
   ctx.effect(() => () => { manifests.clear(); sessions.clear() })
-  if(ui.mode!=='manual') ctx.get('systemPrompt')?.section({name:'ui-specialist',order:9450,text:`策略 ${ui.flow}。lead 表示主代理自己实现，交付前截图调用 visual_review 一次。其他策略下，若 ui_delegate 返回 local，请主代理执行返回的指示。新界面、整体改版或明显强调审美时，先说明理由和目标，优先用 ui_delegate 从设计开始实现（${route(ui)}，${ui.budget}）；仅已有页面点评用 visual_review（${route(config)}）。${ui.mode==='ask'?'工具返回待确认时转告用户并等 /ui yes。':'自动模式，仅在确有必要时调用。'}若某次 UI 委派已接近 Token 上限但仍有明显价值，先查看进度并可用 ui_adjust_token_limit 为该任务小幅上调；不要无故提高。未配置先提示 /visual-review-model；小修和非 UI 自行完成；遵守用户拒绝。`})
+  if(ui.mode!=='manual') ctx.get('systemPrompt')?.section({name:'ui-specialist',order:9450,text:`策略 ${ui.flow}。lead 表示主代理自己实现，交付前截图调用 visual_review 一次。其他策略下，若 ui_delegate 返回 local，请主代理执行返回的指示。新界面、整体改版或明显强调审美时，先说明理由和目标，优先用 ui_delegate 从设计开始实现（${route(ui)}，${ui.budget}）；仅已有页面点评用 visual_review（${route(config)}）。${ui.mode==='ask'?'工具返回待确认时转告用户并等 /ui yes。':'自动模式，仅在确有必要时调用。'}若某次 UI 委派已接近 Token 上限但仍有明显价值，先查看进度并可用 ui_adjust_token_limit 为该任务小幅上调；不要无故提高。你是掌舵者：UI 实现由专员负责，除非用户明确要求你接手，不要自行设计、替代或重写已委派的 UI。若委派以 aborted/error、达到预算、越界或 changedFiles 为空结束，不能当作完成；先向用户报告，并等用户决定提高预算重新委派或拆分任务。非 UI 工作自行完成；遵守用户拒绝。`})
 
   // Plain ToolDefinition object: a locally linked bundle cannot resolve
   // @deepseek-ai/* imports, so the only imports here are Node built-ins.
@@ -346,7 +351,7 @@ export function apply(ctx, rawConfig) {
   // Delegate a complete UI work package to a separate-model specialist in an isolated worktree.
   ctx.tools.register({
     name: 'ui_delegate',
-    description: 'For new UI or major visual redesign, propose or start the configured specialist before coding. Announce route and reason. Wait on awaiting_confirmation. Review reported diff before integrating.',
+    description: 'For new UI or major visual redesign, propose or start the configured specialist before coding. Announce route and reason. Wait on awaiting_confirmation. YOU remain the lead: define scope, review and merge; do NOT implement or rewrite the UI yourself unless the user explicitly asks. If the report is aborted/error, over budget, out of scope, or has no changed files, report it to the user and wait for their retry/split decision instead of taking over.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -487,7 +492,7 @@ export function apply(ctx, rawConfig) {
           baseCommit: worktree.baseCommit,
           allowedPaths,
           imageInput: supportsImages, workflow,
-          notice: `UI 专员正在独立 worktree 中工作。期间不要直接修改 allowedPaths 内的文件，也不要让用户同步进度。完成后插件会自动把最终答复、真实过程摘要与 Git 审计作为一条完成报告发回本会话；运行中可用 ui_delegate_status 按需查看。请审查报告与分支 diff，再决定合并、返工或重试。`,
+          notice: `UI 专员正在独立 worktree 中工作。期间不要直接修改 allowedPaths 内的文件，也不要让用户同步进度。完成后插件会自动把最终答复、真实过程摘要与 Git 审计作为一条完成报告发回本会话；运行中可用 ui_delegate_status 按需查看。请审查报告与分支 diff 再验收。你是掌舵者；除非用户明确要求，不要自行设计或重写 UI。若预算中止、异常、越界或 changedFiles 为空，请先向用户报告并等其决定提高预算重试或拆分任务。`,
         })
       } finally { if(!started) busy.delete(sid) }
     },

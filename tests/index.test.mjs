@@ -666,3 +666,26 @@ test('pressing Enter on an incomplete /ui subcommand shows options without start
   assert.equal(state.stream, 0)
   assert.equal(state.edits.length, 0)
 })
+
+test('a zero-change delegation is a failure and tells the lead not to take over UI', async () => {
+  const project = makeGitProject()
+  let worktreePath
+  try {
+    const { state, tools, agent } = harness({ provider: 'mock-vision', model: 'eye' })
+    state.projectDir = project.repo
+    const delegate = byName(tools, 'ui_delegate')
+    const status = byName(tools, 'ui_delegate_status')
+    const result = JSON.parse(await delegate.execute({ task: '先阅读并理解界面方案，暂不修改。', allowedPaths: ['src/App.tsx'] }, { agent, signal: new AbortController().signal }))
+    worktreePath = result.worktreePath
+    state.childResult({ stopReason: 'completed', output: [{ type: 'text', text: '只提出了方案，还没有修改文件。' }] })
+    await waitForDelegation(status, result.name, item => item.state === 'completed' && item.notified === true)
+    const report = state.followups.at(-1).content[0].text
+    assert.match(report, /没有形成可验收的完整交付/)
+    assert.match(report, /不要自行设计或编写 UI/)
+    assert.match(report, /提高预算后重新委派/)
+    assert.doesNotMatch(report, /自己修正/)
+  } finally {
+    if (worktreePath) { try { runGit(project.repo, ['worktree', 'remove', '--force', worktreePath]) } catch {} }
+    rmSync(project.base, { recursive: true, force: true })
+  }
+})

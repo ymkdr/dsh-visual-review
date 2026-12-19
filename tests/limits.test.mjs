@@ -42,3 +42,18 @@ test('a running delegation token limit can be raised or lowered immediately', as
   assert.equal(stop.setTokenLimit(500), false)
   stop()
 })
+
+test('near-token warning wakes the lead before the limit stops the specialist', async () => {
+  let emit
+  const wake = [], injects = []
+  let stopped = 0
+  const stop = monitor({ on: (_, fn) => { emit = fn } }, { childId: 'a', name: 'ui-a', route: 'x' }, { inject: m => injects.push(m), followup: m => wake.push(m) }, { dispose() { stopped += 1 } }, { steps: 5, tokens: 100, minutes: 1 })
+  emit({ id: 'a' }, { type: 'assistant/message', data: { usage: { totalTokens: 80 } } })
+  await Promise.resolve()
+  assert.equal(wake.length, 1)
+  assert.equal(injects.length, 0)
+  assert.match(wake[0].content[0].text, /尚未检测到文件修改/)
+  assert.match(wake[0].content[0].text, /ui_adjust_token_limit/)
+  assert.equal(stopped, 0)
+  stop()
+})
