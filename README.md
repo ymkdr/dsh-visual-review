@@ -1,5 +1,25 @@
 # UI 分工与视觉评审 · 0.5.4
 
+## 下载与安装
+
+- GitHub 仓库：https://github.com/ymkdr/dsh-visual-review
+- 发布下载：https://github.com/ymkdr/dsh-visual-review/releases/latest
+
+需要支持插件 bundle 的 DSH 0.3.x（当前环境为 0.3.0-rc.4）。在 DSH 的「插件 → 添加插件」中填入 `github:ymkdr/dsh-visual-review`，或在终端运行：
+
+```
+dsh plugin --profile desktop add github:ymkdr/dsh-visual-review
+```
+
+把 desktop 换成你实际使用的 profile 名。也可以从 Releases 下载源码压缩包，解压后在插件管理中添加该目录。安装并启用后，先选择模型：
+
+```
+/visual-review-model s-api gpt-6.3-astra
+/ui status
+```
+
+首次使用建议保持 `/ui ask`；需要独立视觉评审时再设置 `/ui review 提供商 模型` 和 `/ui flow split`。
+
 在 DSH 设置 → 模型中接入官方或自定义 API，使用实际的 Provider ID 和 Model ID。插件复用 DSH 的凭据，不推测中转站背后的真实模型或价格。主模型由当前会话决定，想让 DeepSeek 负责就先选 DeepSeek。
 
 分工原则：UI 主体实现属于 UI 专员；DeepSeek 负责定工作包、验收与整合，不应在失败后自行重写 UI。委派若以 aborted/error、预算耗尽、越界或 changedFiles 为空结束，不算完成：主代理先向用户报告并等用户决定提高预算重试或拆分任务。只有用户明确要求接手，主代理才可直接编写 UI。

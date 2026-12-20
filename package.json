@@ -33,5 +33,13 @@
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ymkdr/dsh-visual-review.git"
+  },
+  "homepage": "https://github.com/ymkdr/dsh-visual-review#readme",
+  "bugs": {
+    "url": "https://github.com/ymkdr/dsh-visual-review/issues"
   }
 }
