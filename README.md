@@ -1,4 +1,14 @@
-# UI 分工与视觉评审 · 0.5.4
+ # UI 分工与视觉评审 · 0.5.5
+
+> 0.5.5 更新了安装与更新说明（索引分发），没有功能改动。
+
+## 通过个人插件索引安装和更新（推荐）
+
+1. 在 DSH 的 **Plugins** 中启用 **Custom plugin indexes**。
+2. 打开 **Discover → Add index source**，填入 `https://ymkdr.github.io/dsh-plugin-index/index.json`。
+3. 在 Discover 中安装本插件。以后发布新版本时，Discover 会出现 **Update available / Update**；点击并确认即可。DSH 不会在后台静默升级。
+
+之前直接按 GitHub 地址安装的副本不会被识别为可更新，请先在 **Plugins → Installed** 里 Remove，再从 Discover 安装一次。下面的 GitHub 直接安装方式仍然可用，但以后仍要手动卸载重装。
 
 ## 下载与安装
 
