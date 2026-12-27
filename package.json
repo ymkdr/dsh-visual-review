@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-visual-review",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": true,
   "description": "UI work delegation and optional visual critique: a separate vision model owns UI implementation in an isolated worktree while DeepSeek leads, reviews, and merges.",
   "type": "module",
@@ -20,7 +20,7 @@
     "client.js"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.3.0-rc.4 || ^0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {

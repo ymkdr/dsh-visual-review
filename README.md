@@ -1,6 +1,6 @@
- # UI 分工与视觉评审 · 0.5.5
+ # UI 分工与视觉评审 · 0.5.6
 
-> 0.5.5 更新了安装与更新说明（索引分发），没有功能改动。
+> 0.5.6 增加对 DSH `0.4.0-rc.1` 的兼容声明并通过回归测试；功能不变。
 
 ## 通过个人插件索引安装和更新（推荐）
 
@@ -15,7 +15,7 @@
 - GitHub 仓库：https://github.com/ymkdr/dsh-visual-review
 - 发布下载：https://github.com/ymkdr/dsh-visual-review/releases/latest
 
-需要支持插件 bundle 的 DSH 0.3.x（当前环境为 0.3.0-rc.4）。在 DSH 的「插件 → 添加插件」中填入 `github:ymkdr/dsh-visual-review`，或在终端运行：
+支持 DSH 0.3.x 和 0.4.x；本版本在 `0.4.0-rc.1` 上实测，0.3.x 继续保留原有范围。在 DSH 的「插件 → 添加插件」中填入 `github:ymkdr/dsh-visual-review`，或在终端运行：
 
 ```
 dsh plugin --profile desktop add github:ymkdr/dsh-visual-review
